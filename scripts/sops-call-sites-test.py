@@ -84,7 +84,7 @@ class CallSites(unittest.TestCase):
 
     def test_each_play_loads_the_instance_secrets(self):
         for co in self.checkouts():
-            co.write("edge.sops.yaml", {"probe_value": "decrypted-TEST"})
+            co.write("platform.sops.yaml", {"probe_value": "decrypted-TEST"})
             for path in ("playbooks/site.yml", "playbooks/app.yml", "playbooks/db.yml", "playbooks/bootstrap-users.yml"):
                 if not (ROOT / path).exists():
                     continue  # the home side's play, held by the home repo
@@ -97,7 +97,7 @@ class CallSites(unittest.TestCase):
         both = {"name": "Both", "ansible.builtin.assert": {"that": "edge_secrets.platform_value == 'p-TEST' and edge_secrets.home_value == 'h-TEST'"}}
         return load, both
 
-    def test_the_split_files_are_merged_into_edge_secrets(self):
+    def test_the_core_files_are_merged_into_edge_secrets(self):
         for co in self.checkouts():
             co.write("platform.sops.yaml", {"platform_value": "p-TEST"})
             co.write("home.sops.yaml", {"home_value": "h-TEST"})
@@ -108,17 +108,16 @@ class CallSites(unittest.TestCase):
             co.write("platform.sops.yaml", {"platform_value": "p-TEST", "home_value": "h-TEST"})
             self.play(co, list(self.load_check(co)), {})
 
-    def test_both_layouts_together_stop_the_play(self):
+    def test_a_missing_platform_file_stops_the_play(self):
         for co in self.checkouts():
-            co.write("platform.sops.yaml", {"platform_value": "p-TEST"})
-            co.write("edge.sops.yaml", {"home_value": "h-TEST"})
+            co.write("home.sops.yaml", {"home_value": "h-TEST"})
             probe = co.root / "playbooks/probe.yml"
             probe.write_text(yaml.safe_dump([
                 {"name": "The inventory is the instance's", "ansible.builtin.import_playbook": "instance-check.yml"},
                 {"name": "Probe", "hosts": "edge", "gather_facts": False, "become": False, "tasks": [task("playbooks/site.yml", "Load secrets")]}], sort_keys=False))
             r = subprocess.run(["ansible-playbook", str(probe)], cwd=co.root, env=co.env(), capture_output=True, text=True, check=False)
             self.assertNotEqual(r.returncode, 0)
-            self.assertIn("both layouts", r.stdout + r.stderr)
+            self.assertIn("holds no platform.sops.yaml", r.stdout + r.stderr)
 
     def test_runner_tailnet_decrypts_the_instance_key(self):
         for co in self.checkouts():

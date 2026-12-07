@@ -1,7 +1,7 @@
 # The ACME token
 
 Caddy proves domain ownership through deSEC with one token. Caddy reads it from `desec_token` in
-`instance/secrets/edge.sops.yaml`; the GitHub secret `DESEC_TOKEN` only seeds that file when it is first generated, so
+`instance/secrets/platform.sops.yaml`; the GitHub secret `DESEC_TOKEN` only seeds that file when it is first generated, so
 changing the GitHub secret alone changes nothing on the edge.
 
 ## Add a name (required before the first deploy of a new public hostname)
@@ -55,5 +55,5 @@ done
 
 Then update secret `DESEC_TOKEN`, run **init-secrets** with `overwrite` (this also rotates ntfy publisher credentials
 and the pgBackRest PKI — re-issue the DB host's client cert afterwards) — or, to rotate only this value, edit it in place:
-`sops set instance/secrets/edge.sops.yaml '["desec_token"]' '"<token>"'` — and run **deploy** (`tailnet`). Delete the old token
+`sops set instance/secrets/platform.sops.yaml '["desec_token"]' '"<token>"'` — and run **deploy** (`tailnet`). Delete the old token
 and the temporary token in deSEC. `max_unused_period` is 100 days because Caddy only touches it at renewal (~every 60).

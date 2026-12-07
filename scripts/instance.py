@@ -28,16 +28,13 @@ def secrets_dir(inst: Path | None = None) -> Path:
 
 
 def secret_files(inst: Path | None = None) -> list[Path]:
-    """The core's SOPS files: platform.sops.yaml and home.sops.yaml once split, else the one edge.sops.yaml (the split removes it)."""
+    """The core's SOPS files: platform.sops.yaml, and home.sops.yaml when the instance has one."""
     d = secrets_dir(inst)
-    split, old = [f for f in (d / "platform.sops.yaml", d / "home.sops.yaml") if f.is_file()], d / "edge.sops.yaml"
-    if split and old.is_file():
-        raise SystemExit(f"{d} holds both layouts: edge.sops.yaml and the split files; the split removes the old one")
-    return split or [old]
+    return [d / "platform.sops.yaml"] + [f for f in (d / "home.sops.yaml",) if f.is_file()]
 
 
 def tenant_secret_files(inst: Path | None = None) -> dict[str, Path]:
-    """Each tenant's own SOPS file by tenant name (secrets/tenants/<name>.sops.yaml); none before the split."""
+    """Each tenant's own SOPS file by tenant name (secrets/tenants/<name>.sops.yaml)."""
     d = secrets_dir(inst) / "tenants"
     return {f.name.removesuffix(".sops.yaml"): f for f in sorted(d.glob("*.sops.yaml"))} if d.is_dir() else {}
 

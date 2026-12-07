@@ -143,7 +143,7 @@ client and group, backup lines and `tls-check` entries. No role or template is e
    commsgun images, and happybabytracker's first start after its CLI makes the administrator) runs on the owner's
    instance and refuses any other.
 5. **Secrets.** Push the branch and open its PR; CI's `instance` job (`scripts/check-instance.sh`) stays red until every key the
-   tenant reads is in `instance/secrets/edge.sops.yaml`. Run **Actions → init-secrets** with `fill_missing` on the PR's branch: it
+   tenant reads is in its SOPS file, `instance/secrets/tenants/<name>.sops.yaml`. Run **Actions → init-secrets** with `fill_missing` on the PR's branch: it
    creates the manifest's generated secrets (and the OIDC client pair) and keeps every present key. The `production`
    approval and branch restriction, and what to read before approving, are in `instance/docs/runbooks/commsgun.md` § 2, step 3.
    Then add each `source: owner` secret with `sops set` on the same branch (`instance/secrets/README.md`).
@@ -219,8 +219,8 @@ the step 4 test entries; then deploy. Before the core starts, the deploy runs `d
 `-f <its compose file>` when there is one; without one, from `/`, after checking `/` holds no compose file or `.env`,
 which Compose would read) for each directory under `/opt/edge/tenants/`
 whose name is not a registered tenant, then removes the directory. The directory's name always names the project,
-never the file's own `name:`. Its volumes stay, and so do its keys in `instance/secrets/edge.sops.yaml` until you `sops unset`
-them. A leftover directory whose name is not a valid tenant name (lowercase letters, digits and `-`, the registry's
+never the file's own `name:`. Its volumes stay, and so does its SOPS file `instance/secrets/tenants/<name>.sops.yaml` until you
+remove it. A leftover directory whose name is not a valid tenant name (lowercase letters, digits and `-`, the registry's
 pattern; `OK` and `ok.bak` are not) stops the deploy before anything is stopped or removed, naming it: remove it by hand
 (`sudo rm -r /opt/edge/tenants/<name>`, after checking nothing of it runs).
 

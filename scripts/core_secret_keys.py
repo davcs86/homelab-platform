@@ -1,4 +1,4 @@
-"""The SOPS keys of the instance's edge.sops.yaml the core owns, by set: scripts/init_secrets.py creates or requires them, and
+"""The SOPS keys of the instance's core files the core owns, by set: scripts/init_secrets.py creates or requires them, and
 scripts/tenant_model.py refuses a tenant key equal to one. Names only, so the model can import it."""
 
 # init_secrets.CORE_GENERATED holds one generator per name (scripts/init-secrets-test.py keeps the two equal).
@@ -12,8 +12,6 @@ CORE_GENERATED_KEYS = (
 # Each is created whole with its `<key>_pbkdf2` hash (Authelia's copy); fill-missing refuses half a pair.
 CORE_OIDC_CLIENT_KEYS = ["authelia_client_secret_xstockstrat_web", "authelia_client_secret_xstockstrat_staging_web"]
 OPERATOR_KEYS = ["desec_token", "healthchecks_ping_url", "admin_console_password_hash", "ntfy_admin_password_bcrypt"]
-# A stored key under its old name still satisfies the new one until the SOPS split (stage 3 Task 5) renames it.
-LEGACY_KEYS = {"ntfy_admin_password_bcrypt": "ntfy_david_password_bcrypt"}
 # Generated only while `pgbackrest_repo_enabled` is true; reserved always. The home heartbeats' keys are the inventory's (edge_monitors).
 PGBACKREST_REPO_KEYS = ["gatus_heartbeat_pgbackrest_token"]
 PKI_KEYS = [f"pgbackrest_tls_{n}_{k}" for n in ("ca", "server", "client") for k in ("crt", "key")]
@@ -31,6 +29,5 @@ def core_keys() -> dict[str, str]:
     """Each core key and the set it belongs to; a client secret's `_pbkdf2` half included."""
     sets = {"CORE_GENERATED": CORE_GENERATED_KEYS, "CORE_OIDC_CLIENT_KEYS": CORE_OIDC_CLIENT_KEYS + [f"{k}_pbkdf2" for k in CORE_OIDC_CLIENT_KEYS],
             "OPERATOR_KEYS": OPERATOR_KEYS, "PKI_KEYS": PKI_KEYS, "CORE_HAND_KEYS": CORE_HAND_KEYS, "DB_TLS_KEYS": DB_TLS_KEYS,
-            "PGBACKREST_DB_KEYS": PGBACKREST_DB_KEYS, "PGBACKREST_REPO_KEYS": PGBACKREST_REPO_KEYS, "LDAPS_KEYS": LDAPS_KEYS,
-            "LEGACY_KEYS": list(LEGACY_KEYS.values())}
+            "PGBACKREST_DB_KEYS": PGBACKREST_DB_KEYS, "PGBACKREST_REPO_KEYS": PGBACKREST_REPO_KEYS, "LDAPS_KEYS": LDAPS_KEYS}
     return {key: name for name, keys in sets.items() for key in keys}

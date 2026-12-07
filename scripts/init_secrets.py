@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate the instance's edge.sops.yaml without plaintext ever touching disk.
+"""Generate the instance's SOPS files without plaintext ever touching disk.
 
 Operator-chosen values come from the environment (GitHub environment secrets in CI):
   DESEC_TOKEN, HC_PING_URL, ADMIN_CONSOLE_PASSWORD, NTFY_ADMIN_PASSWORD
@@ -7,11 +7,10 @@ Everything else (ntfy publisher credentials, Gatus heartbeat tokens (the home on
 the pgBackRest one only while pgbackrest_repo_enabled), database role passwords, pgBackRest mTLS PKI (only while pgbackrest_repo_enabled),
 the database host's TLS CA, the Authelia and lldap secrets, the OIDC client secrets with their pbkdf2
 hashes, the OIDC JWKS key, and what the tenant manifests declare as generated, with their OIDC client pairs) is generated here.
-Usage: init_secrets.py <edge-tls-hostname> <secrets dir>        (needs: sops, openssl, python bcrypt) writes platform.sops.yaml
-                                                                 and home.sops.yaml; an output that is a .yaml file gets the one
-       init_secrets.py --fill-missing <secrets dir | file>      adds only the generated credentials the files lack; they are
+Usage: init_secrets.py <edge-tls-hostname> <secrets dir>        (needs: sops, openssl, python bcrypt) writes platform.sops.yaml,
+                                                                 home.sops.yaml and the tenants' own files
+       init_secrets.py --fill-missing <secrets dir>             adds only the generated credentials the files lack; they are
                                                                  decrypted in memory and nothing existing changes
-       init_secrets.py --split <secrets dir>                    moves edge.sops.yaml into platform.sops.yaml and home.sops.yaml
 """
 import base64
 import hashlib
@@ -27,11 +26,9 @@ from pathlib import Path
 import bcrypt
 import yaml
 
-import core_secret_keys
 import instance
-import secret_keys
 import tenant_model
-from core_secret_keys import (LEGACY_KEYS, CORE_HAND_KEYS, CORE_OIDC_CLIENT_KEYS, DB_TLS_KEYS, LDAPS_KEYS, OPERATOR_KEYS,  # noqa: F401
+from core_secret_keys import (CORE_HAND_KEYS, CORE_OIDC_CLIENT_KEYS, DB_TLS_KEYS, LDAPS_KEYS, OPERATOR_KEYS,  # noqa: F401
                               PGBACKREST_DB_KEYS, PGBACKREST_REPO_KEYS, PKI_KEYS)
 
 REQUIRED = ["DESEC_TOKEN", "HC_PING_URL", "ADMIN_CONSOLE_PASSWORD", "NTFY_ADMIN_PASSWORD"]
@@ -121,15 +118,12 @@ GENERATED, OIDC_CLIENT_KEYS = _KEY_SETS["GENERATED"], _KEY_SETS["OIDC_CLIENT_KEY
 HAND_KEYS, TENANT_TLS_SETS = _KEY_SETS["HAND_KEYS"], _KEY_SETS["TENANT_TLS_SETS"]
 
 
-PLATFORM_FILE, HOME_FILE, LEGACY_FILE = "platform.sops.yaml", "home.sops.yaml", "edge.sops.yaml"
-# Where a key lives, first match wins; every other key is the platform's. Tenant keys stay there until the tenants get their own files.
+PLATFORM_FILE, HOME_FILE = "platform.sops.yaml", "home.sops.yaml"
+# Where a core key lives, first match wins; every other one is the platform's. A tenant's keys are in its own file (TENANT_OWNED).
 OWNER_OF = {
     r"db_role_.*": HOME_FILE, r"db_tls_.*": HOME_FILE, r"app_gate_.*": HOME_FILE,
     r"gatus_heartbeat_(pve|db)_token": HOME_FILE,
 }
-RENAMED = {"ntfy_david_password_bcrypt": "ntfy_admin_password_bcrypt"}
-# Keys nothing reads since the env admins were retired (547cbe1): the split leaves them out, naming them.
-RETIRED = frozenset({"commsgun_admin_password", "happybabytracker_admin_password", "happybabytracker_admin_username"})
 
 
 # A tenant's own keys: flat key -> (tenant, name in its file); the platform keeps the directory's and Authelia's.
@@ -159,10 +153,6 @@ def flatten(name: str, doc: dict) -> dict:
     """What `place` divided, put back under flat key names."""
     tenant = Path(name).name.split(".")[0] if name.startswith("tenants/") else None
     return {TENANT_FLAT.get((tenant, k), k) if tenant else k: v for k, v in doc.items()}
-
-
-def digest(value) -> str:
-    return hashlib.sha256(yaml.safe_dump(value, sort_keys=True).encode()).hexdigest()
 
 
 def tenant_tls_keys(base: str) -> list[str]:
@@ -211,10 +201,10 @@ def read_flat(secrets_dir: Path) -> dict:
 
 
 def fill_missing(path: str) -> None:
-    """`path` is a secrets directory in the split layout or one SOPS file in the old one."""
+    """`path` is the instance's secrets directory."""
     target = Path(path)
-    current = read_flat(target) if target.is_dir() else decrypt(target)
-    cannot = [k for k in OPERATOR_KEYS if k not in current and LEGACY_KEYS.get(k) not in current]
+    current = read_flat(target)
+    cannot = [k for k in OPERATOR_KEYS if k not in current]
     if cannot:
         sys.exit(f"{path} lacks keys this mode cannot create: {', '.join(cannot)} "
                  "(operator values come from environment secrets; regenerate with overwrite)")
@@ -246,50 +236,10 @@ def fill_missing(path: str) -> None:
     if not new:
         print("nothing to add")
         return
-    if not target.is_dir():
-        encrypt_to({**current, **new}, path)
-    else:
-        for name, doc in place(new).items():
-            old = decrypt(target / name) if (target / name).is_file() else {}
-            encrypt_to({**old, **doc}, str(target / name))
+    for name, doc in place(new).items():
+        old = decrypt(target / name) if (target / name).is_file() else {}
+        encrypt_to({**old, **doc}, str(target / name))
     print(f"added {', '.join(new)} to {path}")
-
-
-def known_keys() -> set[str]:
-    return (set(core_secret_keys.core_keys()) | secret_keys.used_keys() | set(RENAMED)
-            | {f"{k}_pbkdf2" for k in OIDC_CLIENT_KEYS})
-
-
-def split(secrets_dir: str) -> None:
-    """edge.sops.yaml into the owners' files; the old file goes only after each new one decrypts to the values it was given."""
-    d = Path(secrets_dir)
-    old_file = d / LEGACY_FILE
-    if not old_file.is_file():
-        sys.exit(f"{old_file} does not exist; nothing to split")
-    old = decrypt(old_file)
-    retired = sorted(set(old) & RETIRED)
-    unplaced = sorted(set(old) - known_keys() - RETIRED)
-    if unplaced:
-        sys.exit(f"{old_file} holds keys no rule places: {', '.join(unplaced)}; nothing was written")
-    renamed = {RENAMED.get(k, k): v for k, v in old.items() if k not in RETIRED}
-    for src, dst in RENAMED.items():
-        if src in old and dst in old and old[src] != old[dst]:
-            sys.exit(f"{old_file} holds {src} and {dst} with different values; nothing was written")
-    docs = place(renamed)
-    for name, doc in docs.items():
-        encrypt_to(doc, str(d / name))
-    written = {}
-    for name, doc in docs.items():
-        back = decrypt(d / name)
-        if {k: digest(v) for k, v in back.items()} != {k: digest(v) for k, v in doc.items()}:
-            sys.exit(f"{d / name} does not decrypt to what was written; {old_file} is kept")
-        written |= flatten(name, back)
-    if {k: digest(v) for k, v in written.items()} != {k: digest(v) for k, v in renamed.items()}:
-        sys.exit(f"the new files do not hold every value of {old_file}; it is kept")
-    old_file.unlink()
-    names = [HOME_FILE, PLATFORM_FILE, *(tenant_file(t) for t in sorted({t for t, _ in TENANT_OWNED.values()}))]  # constants, never read from a secret
-    counts = [f"{n} ({len(docs[n])} keys)" for n in names if n in docs]
-    print(f"split {LEGACY_FILE} ({len(old)} keys): " + ", ".join(counts) + (f"; dropped retired {', '.join(retired)}" if retired else ""))
 
 
 def pki(edge_host: str, client_cn: str) -> dict:
@@ -377,9 +327,6 @@ def main() -> None:
     if len(sys.argv) == 3 and sys.argv[1] == "--fill-missing":
         fill_missing(sys.argv[2])
         return
-    if len(sys.argv) == 3 and sys.argv[1] == "--split":
-        split(sys.argv[2])
-        return
     edge_host, out, client_cn = sys.argv[1], sys.argv[2], (sys.argv[3] if len(sys.argv) > 3 else "db-pgbackrest")
     missing = [k for k in REQUIRED if not os.environ.get(k)]
     if missing:
@@ -400,10 +347,6 @@ def main() -> None:
     }
     if PGBACKREST_REPO:
         doc |= (base := pki(edge_host, client_cn)) | pgbackrest_db_pki(base["pgbackrest_tls_ca_crt"], base["pgbackrest_tls_ca_key"])
-    if Path(out).suffix == ".yaml":
-        encrypt_to(doc, out)
-        print(f"wrote {out} ({len(doc)} keys)")
-        return
     parts = place(doc)
     for name, part in parts.items():
         encrypt_to(part, str(Path(out) / name))

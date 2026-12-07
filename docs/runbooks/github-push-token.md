@@ -1,7 +1,7 @@
 # Letting workflows commit to main (push token)
 
 `main` only accepts pull requests (a repository ruleset). Three workflows must still commit state they generate:
-`init-secrets` (`instance/secrets/edge.sops.yaml`), `node-admin` → `mint-ci-key` (`instance/secrets/ci-authkey.sops.yaml`) and `deploy`
+`init-secrets` (the SOPS files in `instance/secrets/`), `node-admin` → `mint-ci-key` (`instance/secrets/ci-authkey.sops.yaml`) and `deploy`
 (`generated.yml`, `known_hosts`, the rotated `instance/secrets/deploy-authkey.sops.yaml`). The built-in `GITHUB_TOKEN` cannot be put on a
 ruleset's bypass list, so they push with a fine-grained personal access token of the repository owner, who can. The error without
 it is `GH013: Changes must be made through a pull request`.
@@ -15,15 +15,16 @@ One more workflow, `bump-tenants`, does not commit to `main`: for each tenant it
    *Selected branches and tags* → `main`). Do this before step 3: otherwise a workflow edited on any branch could use the token
    once approved.
 2. **Create the token** (Settings → Developer settings → Personal access tokens → Fine-grained tokens): resource owner = you, *Only
-   select repositories* → `homelab-edge`, repository permission **Contents: Read and write** and nothing else, and an expiry date.
+   select repositories* → the repository that holds the instance and runs these workflows, repository permission
+   **Contents: Read and write** and nothing else, and an expiry date.
 3. **Store it** as the secret **`PUSH_TOKEN`** in the `production` environment (not as a repository secret). Do not keep a copy.
 4. **Add the Repository admin role to the ruleset's bypass list** (Settings → Rules → Rulesets → the one for `main` → Bypass list →
    Add bypass → *Repository admin*, *Always*). A bypass applies to every rule in that ruleset, not to one path.
 
 ## What the workflows do
 
-The steps live in the reusable workflows `platform-deploy`, `platform-init-secrets` and `platform-node-admin`; the three callers of the
-same names without `edge-` pass them `state_token_required: true`, `environment: production` and `secrets: inherit`. The
+The steps live in the reusable workflows `platform-deploy`, `platform-init-secrets` and `platform-node-admin`; the instance
+repository's three callers of the same names without `platform-` pass them `state_token_required: true`, `environment: production` and `secrets: inherit`. The
 called workflow reads the environment secret `PUSH_TOKEN` by that fixed name, and pushes with the workflow token when
 `state_token_required` is false (a repository whose branch accepts that token).
 

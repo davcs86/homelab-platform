@@ -247,15 +247,14 @@ class StageStep(unittest.TestCase):
                 r, out, commits = self.run_stage(name, files, {"FILL_MISSING": "false"}, change=False, nested=nested)
                 self.assertEqual((r.returncode, out, commits), (0, "changed=false", "1"), (name, nested, r.stderr))
 
-    def test_init_secrets_commits_the_split_with_the_tenants_files(self):
-        def split(inst):
+    def test_init_secrets_commits_the_home_and_tenants_files_with_the_platforms(self):
+        def generate(inst):
             d = instance.secrets_dir(inst)
-            (d / "edge.sops.yaml").unlink()
             for n in ("platform", "home", "tenants/a"):
                 (d / f"{n}.sops.yaml").parent.mkdir(exist_ok=True)
                 (d / f"{n}.sops.yaml").write_text("new\n")
-        r, out, commits = self.run_stage("init-secrets", [lambda i: instance.secrets_dir(i) / "edge.sops.yaml"],
-                                         {"FILL_MISSING": "false", "SPLIT": "true"}, change=False, then=split)
+        r, out, commits = self.run_stage("init-secrets", [lambda i: instance.secrets_dir(i) / "platform.sops.yaml"],
+                                         {"FILL_MISSING": "false"}, change=False, then=generate)
         self.assertEqual((r.returncode, out, commits), (0, "changed=true", "2"), r.stderr)
 
     def test_deploy_ignores_state_files_that_do_not_exist(self):

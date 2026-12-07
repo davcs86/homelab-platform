@@ -7,7 +7,7 @@ itself or with the code, never with a literal value, and prints key names and co
   check_instance.py fakes <out.json>       {"edge_secrets": ..., "tenant_secrets": ...}: a fake value of a usable shape for
                                            every key the instance's SOPS files hold (key names are plaintext), laid out as
                                            roles/secrets_load loads them
-  check_instance.py secrets <key>          decrypts the instance's edge.sops.yaml in memory with the age or ssh key file
+  check_instance.py secrets <key>          decrypts the instance's SOPS files in memory with the age or ssh key file
                                            given and checks every tenant's secrets against its manifest; exit 1 naming
                                            keys and problems
   check_instance.py tenants                the instance's tenant names, one per line
@@ -100,8 +100,8 @@ def fakes(out):
             s |= init_secrets.tls_set_pki(base, name)
     if "authelia_oidc_jwks_key" in held:
         s["authelia_oidc_jwks_key"] = init_secrets.rsa_private_key_pem()
-    # Laid out as roles/secrets_load loads them: once split, a tenant's keys only in tenant_secrets, under their names there.
-    owned = {flat: (t["name"], n) for t in m["tenants"] for flat, n in tenant_model.owned_keys(t).items()} if instance.tenant_secret_files() else {}
+    # Laid out as roles/secrets_load loads them: a tenant's keys only in tenant_secrets, under their names there.
+    owned = {flat: (t["name"], n) for t in m["tenants"] for flat, n in tenant_model.owned_keys(t).items()}
     tenants: dict = {}
     for flat, (t, n) in owned.items():
         if flat in s:

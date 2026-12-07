@@ -69,8 +69,7 @@ layout() {
     "$EDGE_TENANT_VERSIONS" "$EDGE_TENANT_VERSIONS_DOC"; do
     [ -e "$f" ] || { echo "missing: ${f#"$PLATFORM_INSTANCE_DIR"/}"; return 1; }
   done
-  [ -e "$EDGE_SECRETS_DIR/platform.sops.yaml" ] || [ -e "$EDGE_SECRETS_DIR/edge.sops.yaml" ] || { echo "missing: the platform's SOPS file (or the old edge one) in the secrets directory"; return 1; }
-  if [ -e "$EDGE_SECRETS_DIR/platform.sops.yaml" ] && [ -e "$EDGE_SECRETS_DIR/edge.sops.yaml" ]; then echo "the secrets directory holds both layouts"; return 1; fi
+  [ -e "$EDGE_SECRETS_DIR/platform.sops.yaml" ] || { echo "missing: the platform's SOPS file in the secrets directory"; return 1; }
 }
 run "layout: inventory, registry, policy, SOPS rule, secrets and tenant pins exist" layout
 encrypted() {

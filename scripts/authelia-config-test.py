@@ -84,10 +84,9 @@ def load_vars():
 
 def with_secrets(vars, s):
     assert LAZY_KEYS == {"sso_smtp"}, f"inventory keys reading secrets: {sorted(LAZY_KEYS)}; only sso_smtp is wrapped"
-    # As roles/secrets_load sets them on a split instance: a tenant's keys only in its own file, under their names there
+    # As roles/secrets_load sets them: a tenant's keys only in its own file, under their names there
     # (the files follow the instance's own model, whatever model a test renders with).
-    owned = {flat: (t["name"], n) for t in V["edge_tenant_model"]["tenants"] for flat, n in tenant_model.owned_keys(t).items()
-             if instance.tenant_secret_files()}
+    owned = {flat: (t["name"], n) for t in V["edge_tenant_model"]["tenants"] for flat, n in tenant_model.owned_keys(t).items()}
     tenants: dict = {}
     for flat, (t, n) in owned.items():
         if flat in s:
@@ -886,7 +885,7 @@ class TenantModel(unittest.TestCase):
 # ---------- the directory's LDAPS for tenants with `ldap: true` (Task 9) ----------
 LV = tenant_test_vars.with_fixtures_beside_real(load_vars(), tenant_test_vars.LDAP_FIXTURE_REGISTRY)
 LCOMPOSE = yaml.safe_load(ENV.from_string(COMPOSE_TEXT).render(**LV, ansible_managed="test"))
-LDAPS_ASSERT, LDAPS_BLOCK, LDAPS_OFF = ("The LDAP tenants' secrets are in edge.sops.yaml", "LDAPS for the directory's tenants",
+LDAPS_ASSERT, LDAPS_BLOCK, LDAPS_OFF = ("The LDAP tenants' secrets are in platform.sops.yaml", "LDAPS for the directory's tenants",
                                         "No LDAPS files without an LDAP tenant")
 LDAPS_HASH, LDAPS_RESTART = "LDAPS certificate, on disk and as applied", "Restart lldap on an LDAPS certificate change"
 LDAP_PEM = "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n"
@@ -937,7 +936,7 @@ class DirectoryLdaps(unittest.TestCase):
                          ("lldap_ldaps_server_key", None), ("lldap_ldaps_server_crt", "not a pem"), ("lldap_ldaps_ca_crt", None)):
             with self.subTest(key=key, bad=bad):
                 msg = ldaps_assert_failure(ldap_secrets(**{key: bad}))
-                self.assertEqual(msg, f"LDAP tenant(s) ok-ldap: edge.sops.yaml lacks {key}, or it is empty or not a PEM; "
+                self.assertEqual(msg, f"LDAP tenant(s) ok-ldap: platform.sops.yaml lacks {key}, or it is empty or not a PEM; "
                                       "run the init-secrets workflow (fill-missing) first, then deploy again")
 
     def test_the_pair_is_written_hidden_for_uid_10001_before_lldap_starts(self):

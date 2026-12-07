@@ -101,14 +101,14 @@
 
 # ---------- SSO (Authelia, lldap) ----------
 # Not hidden: its message names tenants and keys only, and stops the play before lldap changes.
-- name: The LDAP tenants' secrets are in edge.sops.yaml
+- name: The LDAP tenants' secrets are in platform.sops.yaml
   ansible.builtin.assert:
     that:
       - edge_secrets[item.key] is defined
       - edge_secrets[item.key] is string
       - (edge_secrets[item.key] is match('-----BEGIN ')) if item.pem else (edge_secrets[item.key] | length > 0)
     fail_msg: >-
-      LDAP tenant(s) {{ item.tenants | join(', ') }}: edge.sops.yaml lacks {{ item.key }}, or it is empty or not a PEM;
+      LDAP tenant(s) {{ item.tenants | join(', ') }}: platform.sops.yaml lacks {{ item.key }}, or it is empty or not a PEM;
       run the init-secrets workflow (fill-missing) first, then deploy again
     quiet: true
   loop: "{{ edge_tenant_model.ldaps.required if edge_tenant_model.ldaps else [] }}"
@@ -129,7 +129,7 @@
           - "'\\\\' not in edge_secrets[item.key]"
           - "'\\r' not in edge_secrets[item.key]"
           - "'\\n' not in edge_secrets[item.key]"
-        fail_msg: "edge.sops.yaml: {{ item.key }} is missing, empty, or holds a quote, backslash or line break"
+        fail_msg: "platform.sops.yaml: {{ item.key }} is missing, empty, or holds a quote, backslash or line break"
         quiet: true
       loop:
         - {key: authelia_session_secret}
@@ -152,7 +152,7 @@
           - "'\\\\' not in edge_secrets[item.key]"
           - "'\\r' not in edge_secrets[item.key]"
           - "'\\n' not in edge_secrets[item.key]"
-        fail_msg: "edge.sops.yaml: {{ item.key }} is missing, empty, or holds a quote, backslash or line break"
+        fail_msg: "platform.sops.yaml: {{ item.key }} is missing, empty, or holds a quote, backslash or line break"
         quiet: true
       loop: "{{ (authelia_oidc_clients + edge_tenant_model.oidc_clients) | selectattr('key', 'defined') | list }}"
 
@@ -162,7 +162,7 @@
           - edge_secrets.authelia_oidc_jwks_key is defined
           - edge_secrets.authelia_oidc_jwks_key is string
           - edge_secrets.authelia_oidc_jwks_key is match('-----BEGIN PRIVATE KEY-----\n')
-        fail_msg: "edge.sops.yaml: authelia_oidc_jwks_key is missing or not a PKCS#8 PEM private key"
+        fail_msg: "platform.sops.yaml: authelia_oidc_jwks_key is missing or not a PKCS#8 PEM private key"
         quiet: true
 
     - name: The SMTP CA is a PEM certificate
