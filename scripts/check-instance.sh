@@ -88,6 +88,8 @@ rules "registry and manifests: schemas, the tenant model, pin form, the SMTP lin
   CoreNames.test_site_passes_every_core_input_and_the_real_registry_builds_from_them InstanceRules
 rules "every secret key the roles and the model read is in the core SOPS files" secrets-keys-test.py \
   Repository.test_every_key_the_roles_read_is_in_the_committed_file
+rules "the inventory reads each secret from the SOPS file that holds it" secrets-keys-test.py \
+  Repository.test_the_instance_reads_each_key_from_the_file_that_holds_it
 rules "init_secrets generates or knows every key the roles read, and every web client's" init-secrets-test.py \
   Registry.test_every_secret_the_roles_use_is_generated_or_known
 rules "the core's OIDC client keys are the ones init_secrets makes" authelia-config-test.py Clients.test_the_client_keys_match_init_secrets
@@ -140,7 +142,8 @@ authelia_validate() {
   python3 - "$work/fake-secrets.json" "$cfg" <<'PY' || return 1
 import base64, json, re, secrets, sys
 from pathlib import Path
-s, cfg = json.loads(Path(sys.argv[1]).read_text())["edge_secrets"], Path(sys.argv[2])
+d, cfg = json.loads(Path(sys.argv[1]).read_text()), Path(sys.argv[2])
+s = d["edge_secrets"] | {k: v for f in d["tenant_secrets"].values() for k, v in f.items()}  # any fake PEM serves as the CA
 names = set(re.findall(r'env "(EDGE_[A-Z0-9_]+)"', (cfg / "configuration.yml").read_text()))
 env = {n: secrets.token_urlsafe(48) for n in names}
 env["EDGE_OIDC_JWKS_KEY_B64"] = base64.b64encode(s["authelia_oidc_jwks_key"].encode()).decode()

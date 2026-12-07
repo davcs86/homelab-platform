@@ -168,7 +168,7 @@ SERVICES = ("lldap", "authelia")
 [LINK] = [lk for lk in RV["edge_tenant_model"]["links"] if lk["core_service"] == "authelia"]
 SMTP_SERVER_NAME = RV["sso_smtp"]["tls_server_name"]
 SMTP_TLS = next(base for base, name in init_secrets.TENANT_TLS_SETS.items() if name == SMTP_SERVER_NAME)
-SMTP_PASSWORD_KEY = re.fullmatch(r"\{\{\s*edge_secrets\.(\w+)\s*\}\}", cfg.load_raw()["sso_smtp"]["password"])[1]
+SMTP_PASSWORD_KEY = cfg.flat_key(re.fullmatch(r"\{\{\s*(\S+)\s*\}\}", cfg.load_raw()["sso_smtp"]["password"])[1])
 CORE_GROUP = next((g for g in RV["sso_groups"] if g != "sso_people"), None)  # a group no tenant client asks about; the trimmed example has none
 PLAIN_WEB = next((c for c in RV["authelia_oidc_clients"] if c["kind"] == "web"), None)  # a web client that does not ask for groups
 _ENSURE = cfg.ENV.compile_expression(cfg.find_task(cfg.TASKS, cfg.SYNC["ensure"][0])["ansible.builtin.command"]["argv"].strip()[2:-2])(**RV)

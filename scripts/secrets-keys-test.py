@@ -43,6 +43,10 @@ class Extraction(unittest.TestCase):
         })
         self.assertEqual(secret_keys.used_keys(d, d), {"alpha_token", "beta_key", "gamma", "pki_ca_crt", "pki_server_key", "from_template"})
 
+    def test_reads_of_a_tenants_own_file_name_its_flat_keys(self):
+        d = tree({f"{VARS}/main.yml": "s:\n  a: \"{{ tenant_secrets['ok-files'].app_key_a }}\"\n  b: '{{ tenant_secrets.hub.senders.x.default_sender }}'\n"})
+        self.assertTrue({"ok_files_app_key_a", "hub_senders"} <= secret_keys.used_keys(d, d))
+
     def test_password_keys_named_in_group_vars_and_roles(self):
         d = tree({
             f"{VARS}/main.yml": "w:\n  - {role: a, password_key: db_role_a_password}\n",
@@ -133,6 +137,29 @@ def repo_on():
     return repo_switch(True)
 
 
+class Placement(unittest.TestCase):
+    OWNED = {"hub_ca_crt": ("hub", "ca_crt"), "ok_files_key": ("ok-files", "key")}
+
+    def test_once_split_a_tenants_key_is_read_from_its_file_only(self):
+        texts = {"a.yml": "{{ edge_secrets.hub_ca_crt }} {{ edge_secrets['ok_files_key'] }} {{ edge_secrets.core_key }}"}
+        self.assertEqual(secret_keys.misplaced_reads(texts, self.OWNED, True), [
+            "a.yml: edge_secrets.hub_ca_crt is in tenants/hub.sops.yaml; read tenant_secrets['hub'].ca_crt",
+            "a.yml: edge_secrets.ok_files_key is in tenants/ok-files.sops.yaml; read tenant_secrets['ok-files'].key"])
+        ok = {"a.yml": "{{ tenant_secrets.hub.ca_crt }} {{ tenant_secrets['ok-files'].key }} {{ edge_secrets.core_key }}"}
+        self.assertEqual(secret_keys.misplaced_reads(ok, self.OWNED, True), [])
+
+    def test_a_tenant_read_names_a_key_of_that_tenants_file(self):
+        texts = {"a.yml": "{{ tenant_secrets.hub.key }} {{ tenant_secrets.other.ca_crt }}"}
+        self.assertEqual(secret_keys.misplaced_reads(texts, self.OWNED, True), [
+            "a.yml: tenant_secrets['hub'].key is no key of tenants/hub.sops.yaml",
+            "a.yml: tenant_secrets['other'].ca_crt is no key of tenants/other.sops.yaml"])
+
+    def test_before_the_split_every_key_is_read_from_edge_secrets(self):
+        self.assertEqual(secret_keys.misplaced_reads({"a.yml": "{{ edge_secrets.hub_ca_crt }}"}, self.OWNED, False), [])
+        self.assertEqual(secret_keys.misplaced_reads({"a.yml": "{{ tenant_secrets.hub.ca_crt }}"}, self.OWNED, False),
+                         ["a.yml: tenant_secrets['hub'].ca_crt before the split; read edge_secrets"])
+
+
 class Repository(unittest.TestCase):
     def test_the_pgbackrest_keys_are_used_only_while_the_repository_is_on(self):
         pgbackrest = set(core_secret_keys.PKI_KEYS + core_secret_keys.PGBACKREST_DB_KEYS + core_secret_keys.PGBACKREST_REPO_KEYS)
@@ -168,6 +195,10 @@ class Repository(unittest.TestCase):
         self.assertEqual(missing, set(),
                          f"the core SOPS files lack {sorted(missing)}: run Actions -> init-secrets with fill_missing "
                          "(generated credentials) or add the operator value by hand; see the README beside the instance's SOPS files")
+
+    def test_the_instance_reads_each_key_from_the_file_that_holds_it(self):
+        """The cause of the deploy that followed the split: sso_smtp read a tenant's keys from the platform's files."""
+        self.assertEqual(secret_keys.instance_misplaced_reads(), [])
 
     def test_a_file_without_a_token_the_roles_read_is_reported(self):
         """The failure this check exists for: a file from before a key was added."""

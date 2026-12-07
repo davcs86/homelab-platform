@@ -16,8 +16,9 @@
         that:
           - edge_tenant_model is defined
           - edge_secrets is defined
+          - tenant_secrets is defined
           - render_out is defined and render_out is ansible.builtin.abs
-        fail_msg: run through scripts/check-instance.sh, which passes edge_tenant_model, edge_secrets and render_out
+        fail_msg: run through scripts/check-instance.sh, which passes edge_tenant_model, edge_secrets, tenant_secrets and render_out
         quiet: true
 
     - name: Core configuration files

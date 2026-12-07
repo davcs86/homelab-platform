@@ -321,6 +321,24 @@ class Split(unittest.TestCase):
         self.assertNotIn("VALUE-NOT-TO-PRINT", r.stdout + r.stderr)
         self.assertEqual([p.name for p in (self.tmp / self.dir).iterdir()], ["edge.sops.yaml"])
 
+    def test_split_drops_only_the_retired_keys_naming_them(self):
+        retired = {k: f"RETIRED-VALUE-{i}" for i, k in enumerate(sorted(init_secrets.RETIRED))}
+        self.write({**self.old, **retired})
+        r = self.run_split()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        got = {**self.decrypt("platform.sops.yaml"), **self.decrypt("home.sops.yaml")}
+        self.assertEqual(got, {init_secrets.RENAMED.get(k, k): v for k, v in self.old.items()})
+        self.assertIn(f"dropped retired {', '.join(sorted(retired))}", r.stdout)
+        self.assertTrue(all(v not in r.stdout + r.stderr for v in retired.values()))
+        self.assertFalse((self.tmp / self.file).exists())
+
+    def test_split_with_retired_keys_still_refuses_an_unplaced_key(self):
+        self.write({**self.old, "commsgun_admin_password": "x" * 12, "zz_unplaced_key": "v" * 12})
+        r = self.run_split()
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("no rule places: zz_unplaced_key;", r.stderr)
+        self.assertEqual([p.name for p in (self.tmp / self.dir).iterdir()], ["edge.sops.yaml"])
+
     def test_split_refuses_two_names_of_the_ntfy_key_with_different_values(self):
         self.write({**self.old, "ntfy_admin_password_bcrypt": "$2b$10$other"})
         r = self.run_split()
