@@ -197,7 +197,7 @@ class StageStep(unittest.TestCase):
     exit 0; a change -> one commit and changed=true. files are the instance's paths, as functions of its directory.
     nested: the script runs in a second repository inside the first (the platform's tree), which must stay untouched."""
 
-    def run_stage(self, name, files, env=None, change=True, nested=False):
+    def run_stage(self, name, files, env=None, change=True, nested=False, then=None):
         script = re.sub(r"\$\{\{[^}]*\}\}", "X", step_by_id(name, "stage")["run"])
         with tempfile.TemporaryDirectory() as d:
             sh = lambda *a, cwd=d: subprocess.run(a, cwd=cwd, check=True, capture_output=True, text=True, env=child_env())  # noqa: E731
@@ -220,12 +220,16 @@ class StageStep(unittest.TestCase):
             sh("git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "base")
             if change:
                 paths[0].write_text("new\n")
+            if then:
+                then(inst)
             out = Path(d, "out")
             out.touch()
             r = subprocess.run(["bash", "-e", "-c", script], cwd=root,
                                env=child_env({"GITHUB_OUTPUT": str(out), "PLATFORM_INSTANCE_DIR": str(inst), **(env or {})}),
                                capture_output=True, text=True, check=False)
             commits = sh("git", "rev-list", "--count", "HEAD").stdout.strip()
+            if then:
+                self.assertEqual(sh("git", "status", "--porcelain", "--", str(inst)).stdout, "", f"{name} left changes uncommitted")
             if nested:
                 self.assertEqual(sh("git", "status", "--porcelain", cwd=root).stdout, "", name)
                 self.assertEqual(sh("git", "rev-list", "--count", "HEAD", cwd=root).stdout.strip(), "1", name)
@@ -242,6 +246,17 @@ class StageStep(unittest.TestCase):
                 self.assertEqual((r.returncode, out, commits), (0, "changed=true", "2"), (name, nested, r.stderr))
                 r, out, commits = self.run_stage(name, files, {"FILL_MISSING": "false"}, change=False, nested=nested)
                 self.assertEqual((r.returncode, out, commits), (0, "changed=false", "1"), (name, nested, r.stderr))
+
+    def test_init_secrets_commits_the_split_with_the_tenants_files(self):
+        def split(inst):
+            d = instance.secrets_dir(inst)
+            (d / "edge.sops.yaml").unlink()
+            for n in ("platform", "home", "tenants/a"):
+                (d / f"{n}.sops.yaml").parent.mkdir(exist_ok=True)
+                (d / f"{n}.sops.yaml").write_text("new\n")
+        r, out, commits = self.run_stage("init-secrets", [lambda i: instance.secrets_dir(i) / "edge.sops.yaml"],
+                                         {"FILL_MISSING": "false", "SPLIT": "true"}, change=False, then=split)
+        self.assertEqual((r.returncode, out, commits), (0, "changed=true", "2"), r.stderr)
 
     def test_deploy_ignores_state_files_that_do_not_exist(self):
         r, out, _ = self.run_stage("deploy", [lambda i: instance.vars_dir(i) / "generated.yml"], change=False)

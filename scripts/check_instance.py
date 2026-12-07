@@ -4,8 +4,9 @@ itself or with the code, never with a literal value, and prints key names and co
 
   check_instance.py rules <suite> <id>...  the suite's selected tests on this instance: exit 0 all ran and passed, 3 some
                                            were skipped (the reasons printed), 1 a failure or no test ran
-  check_instance.py fakes <out.json>       {"edge_secrets": ...}: a fake value of a usable shape for every key the
-                                           instance's edge.sops.yaml holds (its key names are plaintext)
+  check_instance.py fakes <out.json>       {"edge_secrets": ..., "tenant_secrets": ...}: a fake value of a usable shape for
+                                           every key the instance's SOPS files hold (key names are plaintext), laid out as
+                                           roles/secrets_load loads them
   check_instance.py secrets <key>          decrypts the instance's edge.sops.yaml in memory with the age or ssh key file
                                            given and checks every tenant's secrets against its manifest; exit 1 naming
                                            keys and problems
@@ -99,10 +100,16 @@ def fakes(out):
             s |= init_secrets.tls_set_pki(base, name)
     if "authelia_oidc_jwks_key" in held:
         s["authelia_oidc_jwks_key"] = init_secrets.rsa_private_key_pem()
+    # Laid out as roles/secrets_load loads them: once split, a tenant's keys only in tenant_secrets, under their names there.
+    owned = {flat: (t["name"], n) for t in m["tenants"] for flat, n in tenant_model.owned_keys(t).items()} if instance.tenant_secret_files() else {}
+    tenants: dict = {}
+    for flat, (t, n) in owned.items():
+        if flat in s:
+            tenants.setdefault(t, {})[n] = s.pop(flat)
     Path(out).unlink(missing_ok=True)
     with os.fdopen(os.open(out, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
-        json.dump({"edge_secrets": s}, f)
-    print(f"fake secrets: {len(s)} keys, the names of the instance's core SOPS files")
+        json.dump({"edge_secrets": s, "tenant_secrets": tenants}, f)
+    print(f"fake secrets: {len(s)} core keys and {sum(map(len, tenants.values()))} in {len(tenants)} tenant files")
 
 
 def decrypted(f, env):
@@ -186,12 +193,13 @@ def start_images(render_dir, *args):
     snapshot = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(snapshot)
     v, m = model()
-    fake = json.loads(Path(render_dir, "fake-secrets.json").read_text())["edge_secrets"]
+    fakes = json.loads(Path(render_dir, "fake-secrets.json").read_text())
     skip = set(args[1::2])
     if list(args[::2]) != ["--skip"] * len(skip) or len(args) != 2 * len(skip):
         sys.exit("start-images <dir> [--skip <tenant>]...")
     failed = []
     for t in (t for t in m["tenants"] if t["name"] not in skip):  # the caller reports what it skipped
+        fake = tenant_model.flat_secrets(t, fakes["tenant_secrets"].get(t["name"], {}), fakes["edge_secrets"])  # as roles/tenant
         keys = named(t, tenant_model.secret_problems(t, fake, v))
         if keys:
             print(f"SKIP: {t['name']}: no usable fake for {', '.join(keys)}")

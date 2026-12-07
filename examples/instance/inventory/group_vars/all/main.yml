@@ -81,10 +81,10 @@ sso_smtp:
   address: 172.16.201.58
   port: 9203
   username: authelia
-  password: "{{ edge_secrets.ok_files_app_key_a }}"
-  sender: "{{ edge_secrets.ok_files_senders.a.default_sender }}"
+  password: "{{ tenant_secrets['ok-files'].app_key_a }}"
+  sender: "{{ tenant_secrets['ok-files'].senders.a.default_sender }}"
   tls_server_name: smtp.ok-files.invalid
-  ca_crt: "{{ edge_secrets.ok_files_smtp_tls_ca_crt }}"
+  ca_crt: "{{ tenant_secrets['ok-files'].smtp_tls_ca_crt }}"
 sso_groups: [sso_people]
 authelia_oidc_clients: []
 

@@ -237,14 +237,19 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
 - **The core's secrets are one SOPS file an owner, read from either layout** (stage 3, task 5, part 1). `init_secrets.py --split`
   divides `edge.sops.yaml` by `OWNER_OF` (`db_role_*`, `db_tls_*`, `app_gate_*` and the pve and db heartbeat tokens: `home.sops.yaml`;
   the rest, tenant keys included for now: `platform.sops.yaml`), renames `ntfy_david_password_bcrypt`, compares a SHA-256 of
-  every value, and deletes the old file last; a key no rule places stops it before it writes. `roles/secrets_load` merges
-  the files into `edge_secrets` and refuses an instance that holds both layouts, so a deploy works before and after the split.
+  every value, and deletes the old file last; a key no rule places stops it before it writes, but the three retired env-admin
+  keys (`RETIRED`) it leaves out and names. `roles/secrets_load` merges the files into `edge_secrets` and refuses an instance
+  that holds both layouts, so a deploy works before and after the split.
   The old fallback and layout go in the last part, once the owner has run `split`.
 - **A tenant's own secrets live in `secrets/tenants/<name>.sops.yaml`** (stage 3, task 5, part 2). The file holds the keys of the
   manifest's `secrets` section (`tenant_model.owned_keys`) without the `<tenant>_` prefix; the model keeps the flat names, and
   `flat_secrets` merges the file over `edge_secrets`, so a key absent from the file still reads from the platform file and an
   unsplit instance renders as before. Keys of the core's own links (`oidc.web`, `ldap.bind_password`) stay in the platform file.
   `roles/secrets_load` sets `tenant_secrets` by tenant name; `init_secrets.py` places, splits and fills them like the core files.
+  The core reads a tenant's key only from that file (`sso_smtp`: `tenant_secrets.<tenant>.<name>`), since `edge_secrets`
+  holds the core files alone; the first deploy after the split failed on `sso_smtp` still reading them flat. Rejected:
+  merging every tenant's keys back into `edge_secrets`, which undoes the ownership the split made.
+  `secret_keys.misplaced_reads` (in `check-instance.sh`) refuses a read from the file that does not hold the key.
 - **The platform export is scanned before it leaves** (stage 4, task 3, part 1). `scripts/export-platform.sh` copies the
   tracked files without `instance/` and the home side, then `scripts/history-scan.sh` fails on an owner pattern (the
   instance's `owner-strings.txt`, one extended regular expression a line), an SSH public key, an age recipient or SOPS

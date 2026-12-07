@@ -128,6 +128,8 @@ OWNER_OF = {
     r"gatus_heartbeat_(pve|db)_token": HOME_FILE,
 }
 RENAMED = {"ntfy_david_password_bcrypt": "ntfy_admin_password_bcrypt"}
+# Keys nothing reads since the env admins were retired (547cbe1): the split leaves them out, naming them.
+RETIRED = frozenset({"commsgun_admin_password", "happybabytracker_admin_password", "happybabytracker_admin_username"})
 
 
 # A tenant's own keys: flat key -> (tenant, name in its file); the platform keeps the directory's and Authelia's.
@@ -265,10 +267,11 @@ def split(secrets_dir: str) -> None:
     if not old_file.is_file():
         sys.exit(f"{old_file} does not exist; nothing to split")
     old = decrypt(old_file)
-    unplaced = sorted(set(old) - known_keys())
+    retired = sorted(set(old) & RETIRED)
+    unplaced = sorted(set(old) - known_keys() - RETIRED)
     if unplaced:
         sys.exit(f"{old_file} holds keys no rule places: {', '.join(unplaced)}; nothing was written")
-    renamed = {RENAMED.get(k, k): v for k, v in old.items()}
+    renamed = {RENAMED.get(k, k): v for k, v in old.items() if k not in RETIRED}
     for src, dst in RENAMED.items():
         if src in old and dst in old and old[src] != old[dst]:
             sys.exit(f"{old_file} holds {src} and {dst} with different values; nothing was written")
@@ -286,7 +289,7 @@ def split(secrets_dir: str) -> None:
     old_file.unlink()
     names = [HOME_FILE, PLATFORM_FILE, *(tenant_file(t) for t in sorted({t for t, _ in TENANT_OWNED.values()}))]  # constants, never read from a secret
     counts = [f"{n} ({len(docs[n])} keys)" for n in names if n in docs]
-    print(f"split {LEGACY_FILE} ({len(old)} keys): " + ", ".join(counts))
+    print(f"split {LEGACY_FILE} ({len(old)} keys): " + ", ".join(counts) + (f"; dropped retired {', '.join(retired)}" if retired else ""))
 
 
 def pki(edge_host: str, client_cn: str) -> dict:

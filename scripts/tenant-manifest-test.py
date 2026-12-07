@@ -1422,7 +1422,7 @@ class CheckInstanceRules(unittest.TestCase):
         render.mkdir()
         self.assertEqual(self.py("fakes", str(render / "fake-secrets.json")).returncode, 0)
         fake = json.loads((render / "fake-secrets.json").read_text())
-        fake["edge_secrets"]["ok_admin_login"] = self.CANARY
+        fake["tenant_secrets"]["ok"]["admin_login"] = self.CANARY  # the example is split: the fakes put it in ok's file
         (render / "fake-secrets.json").write_text(json.dumps(fake))
         r = self.py("start-images", str(render), "--skip", "ok-mcp", "--skip", "ok-files")  # nothing is started
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)

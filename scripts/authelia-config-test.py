@@ -19,6 +19,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import init_secrets  # noqa: E402
 import instance  # noqa: E402
 import secret_keys  # noqa: E402
+import tenant_model  # noqa: E402
 import tenant_test_vars  # noqa: E402
 from child_env import child_env, isolate, flag  # noqa: E402
 
@@ -48,7 +49,7 @@ def resolve(v, ctx):  # nested too: the client registry's items reference hostna
 
 
 class Lazy(dict):
-    """An inventory value that reads edge_secrets, templated on each read as Ansible does (sso_smtp)."""
+    """An inventory value that reads edge_secrets or tenant_secrets, templated on each read as Ansible does (sso_smtp)."""
 
     def __init__(self, raw, ctx):
         super().__init__(raw)
@@ -82,16 +83,30 @@ def load_vars():
 
 
 def with_secrets(vars, s):
-    assert LAZY_KEYS == {"sso_smtp"}, f"inventory keys reading edge_secrets: {sorted(LAZY_KEYS)}; only sso_smtp is wrapped"
-    ctx = {**vars, "edge_secrets": s}
+    assert LAZY_KEYS == {"sso_smtp"}, f"inventory keys reading secrets: {sorted(LAZY_KEYS)}; only sso_smtp is wrapped"
+    # As roles/secrets_load sets them on a split instance: a tenant's keys only in its own file, under their names there
+    # (the files follow the instance's own model, whatever model a test renders with).
+    owned = {flat: (t["name"], n) for t in V["edge_tenant_model"]["tenants"] for flat, n in tenant_model.owned_keys(t).items()
+             if instance.tenant_secret_files()}
+    tenants: dict = {}
+    for flat, (t, n) in owned.items():
+        if flat in s:
+            tenants.setdefault(t, {})[n] = s[flat]
+    ctx = {**vars, "edge_secrets": {k: v for k, v in s.items() if k not in owned}, "tenant_secrets": tenants}
     ctx["sso_smtp"] = Lazy(vars["sso_smtp"], ctx)
     return ctx
 
 
-LAZY_KEYS = {k for k, v in load_raw().items() if "edge_secrets" in json.dumps(v)}  # load_vars leaves them to with_secrets
-# The sender map sso_smtp reads (`{{ edge_secrets.<key>.<app>.default_sender }}`), holding one fake sender.
-_SENDER_AT = re.fullmatch(r"\{\{\s*edge_secrets\.(\w+)\.([\w-]+)\.default_sender\s*\}\}", load_raw()["sso_smtp"]["sender"])
-SMTP_FAKE = {_SENDER_AT[1]: {_SENDER_AT[2]: {"senders": [SENDER], "default_sender": SENDER}}}
+LAZY_KEYS = {k for k, v in load_raw().items() if re.search(r"(edge|tenant)_secrets", json.dumps(v))}  # left to with_secrets
+def flat_key(read):
+    """The flat key a secret read names: edge_secrets.<key>, or tenant_secrets['<tenant>'].<name> as <tenant>_<name>."""
+    t = secret_keys.TENANT_READ.fullmatch(read)
+    return f"{(t[1] or t[2]).replace('-', '_')}_{t[3]}" if t else read.removeprefix("edge_secrets.")
+
+
+# The sender map sso_smtp reads, holding one fake sender.
+_SENDER_AT = re.fullmatch(r"\{\{\s*(\w+_secrets\S+)\.([\w-]+)\.default_sender\s*\}\}", load_raw()["sso_smtp"]["sender"])
+SMTP_FAKE = {flat_key(_SENDER_AT[1]): {_SENDER_AT[2]: {"senders": [SENDER], "default_sender": SENDER}}}
 V = tenant_test_vars.with_model(load_vars())
 # trim_blocks as Ansible's template module; b64encode as Ansible's filter.
 ENV = jinja2.Environment(undefined=jinja2.StrictUndefined, trim_blocks=True)
@@ -285,7 +300,7 @@ class Secrets(unittest.TestCase):
             self.assertIn(read, yaml.safe_dump(find_task(TASKS, name)["ansible.builtin.copy"]), name)
         core = [p for p in sorted((ROOT / "roles/stack").rglob("*")) if p.is_file()]  # the CA is named after the link
         self.assertEqual([str(p.relative_to(ROOT)) for p in core if link["tenant"] in p.read_text().lower()], [])
-        self.assertTrue(set(SMTP_KEYS) <= secret_keys.used_keys())  # EDGE-08: sso_smtp reads them in the dotted form
+        self.assertTrue(set(SMTP_KEYS) <= secret_keys.used_keys())  # EDGE-08: sso_smtp reads them from tenant_secrets
 
     def test_the_sender_is_the_one_sso_smtp_names(self):
         other = "Auth <other@example.com>"
