@@ -30,7 +30,6 @@ _child_env.rerun(sys.argv, {"PLATFORM_INSTANCE_DIR": str(EXAMPLE), "SOPS_AGE_KEY
 
 import yaml  # noqa: E402
 
-import core_secret_keys  # noqa: E402
 import init_secrets  # noqa: E402  (its key sets come from the resolved instance: the example)
 import secret_keys  # noqa: E402
 import tenant_model  # noqa: E402
@@ -113,7 +112,6 @@ def wanted_keys(model: dict) -> set[str]:
     for base in init_secrets.TENANT_TLS_SETS:
         keys = (keys - {base}) | set(init_secrets.tenant_tls_keys(base))
     keys |= {k[:-len("_pbkdf2")] for k in keys if k.endswith("_pbkdf2")}
-    keys -= set(core_secret_keys.LEGACY_KEYS.values())  # the example holds the new names only
     return keys.union(*sets(keys))  # a set is kept whole, its CA key included
 
 

@@ -41,7 +41,7 @@ jobs:
         run: python3 scripts/workflow-push-test.py
       - name: Image-pin bump script and its workflow (offline, fake registry, git and gh)
         run: python3 scripts/bump-image-pin-test.py
-      - name: Every secret key the roles read exists in the example's edge.sops.yaml
+      - name: Every secret key the roles read exists in the example's SOPS files
         run: python3 scripts/secrets-keys-test.py
       - name: Tenant manifests and registry - schema, forbidden fields, subnets, ports, references, env rendering (the example's tenants)
         run: python3 scripts/tenant-manifest-test.py

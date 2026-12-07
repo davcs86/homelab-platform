@@ -71,29 +71,27 @@ def file_keys(path: Path | None = None) -> set[str]:
     return set(tenant_model.flatten_files(tenant_model.build(v, instance.instance_dir()), dict.fromkeys(core), files))
 
 
-def misplaced_reads(texts: dict[str, str], owned: dict[str, tuple[str, str]], split: bool) -> list[str]:
-    """Reads that name a key where the instance's layout does not hold it: once split, a tenant's key (owned: flat key ->
-    (tenant, name in its file)) only through tenant_secrets, and that tenant's names only; before the split, none that way."""
+def misplaced_reads(texts: dict[str, str], owned: dict[str, tuple[str, str]]) -> list[str]:
+    """Reads that name a key where the instance does not hold it: a tenant's key (owned: flat key -> (tenant, name in its
+    file)) only through tenant_secrets, and that tenant's names only."""
     names = {(t, n) for t, n in owned.values()}
     out = []
     for where, text in texts.items():
         for key in set(DOTTED.findall(text)) | set(SUBSCRIPT.findall(text)):
-            if split and key in owned:
+            if key in owned:
                 t, n = owned[key]
                 out.append(f"{where}: edge_secrets.{key} is in tenants/{t}.sops.yaml; read tenant_secrets['{t}'].{n}")
         for a, b, n in TENANT_READ.findall(text):
             t = a or b
-            if not split:
-                out.append(f"{where}: tenant_secrets['{t}'].{n} before the split; read edge_secrets")
-            elif (t, n) not in names:
+            if (t, n) not in names:
                 out.append(f"{where}: tenant_secrets['{t}'].{n} is no key of tenants/{t}.sops.yaml")
     return sorted(out)
 
 
 def instance_misplaced_reads(inst: Path | None = None) -> list[str]:
-    """misplaced_reads over the instance's inventory and registry, with its model's tenant keys and its layout."""
+    """misplaced_reads over the instance's inventory and registry, with its model's tenant keys."""
     inst = inst or instance.instance_dir()
     v = tenant_model.load_vars(*(f for f in instance.edge_vars_files(inst) if f.is_file()))
     owned = {flat: (t["name"], n) for t in tenant_model.build(v, inst)["tenants"] for flat, n in tenant_model.owned_keys(t).items()}
     texts = {str(f.relative_to(inst)): f.read_text() for f in instance_files(inst)}
-    return misplaced_reads(texts, owned, bool(instance.tenant_secret_files(inst)))
+    return misplaced_reads(texts, owned)

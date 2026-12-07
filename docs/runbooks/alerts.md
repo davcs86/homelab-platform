@@ -9,7 +9,7 @@ Two independent paths. Set up both: the second one rides on the edge it is watch
 
 ## healthchecks.io (edge dead-man)
 
-1. healthchecks.io → your project → the check whose ping URL is in `instance/secrets/edge.sops.yaml` (`healthchecks_ping_url`,
+1. healthchecks.io → your project → the check whose ping URL is in `instance/secrets/platform.sops.yaml` (`healthchecks_ping_url`,
    from secret `HC_PING_URL`). If it does not exist: create it, set the secret, run **init-secrets**, then **deploy**.
 2. Period **5 min**, grace **10 min**.
 3. **Integrations**: an email integration enabled on this check, address verified. Send a test from the integration.

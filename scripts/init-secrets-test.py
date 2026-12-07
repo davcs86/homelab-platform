@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Runs scripts/init_secrets.py --fill-missing against a throwaway SOPS file (real sops, throwaway ssh-ed25519 key)."""
+"""Runs scripts/init_secrets.py --fill-missing against a throwaway secrets directory (real sops, throwaway ssh-ed25519 key)."""
 import base64
 import contextlib
 import hashlib
@@ -79,10 +79,10 @@ class FillMissing(unittest.TestCase):
         subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key)], check=True, env=child_env())
         instance.sops_config(self.tmp).write_text(yaml.safe_dump({"creation_rules": [
             {"path_regex": r"secrets/.*\.sops\.yaml$", "age": (self.tmp / "key.pub").read_text().strip()}]}))
-        # self.tmp stands in for an instance: .sops.yaml at its root, the SOPS file in its secrets directory.
+        # self.tmp stands in for an instance: .sops.yaml at its root, the SOPS files in its secrets directory.
         (self.tmp / instance.secrets_dir(Path())).mkdir()
         self.env = tenant_test_vars.instance_env({"SOPS_AGE_SSH_PRIVATE_KEY_FILE": str(key)})
-        self.file = str(instance.secrets_dir(Path()) / "edge.sops.yaml")
+        self.dir = str(instance.secrets_dir(Path()))
 
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
@@ -90,16 +90,29 @@ class FillMissing(unittest.TestCase):
     def sops(self, *args, stdin=None):
         return subprocess.run(["sops", *args], cwd=self.tmp, env=self.env, input=stdin, capture_output=True, text=True, check=True).stdout
 
+    def files(self):
+        d = self.tmp / self.dir
+        return sorted(str(f.relative_to(d)) for f in d.rglob("*") if f.is_file())
+
     def write(self, doc):
-        (self.tmp / self.file).write_text(self.sops("encrypt", "--input-type", "yaml", "--output-type", "yaml", "--filename-override", self.file,
-                                                    "/dev/stdin", stdin=yaml.safe_dump(doc, sort_keys=True)))
+        """The document (flat key names) as init_secrets lays it out: each key in its owner's file."""
+        shutil.rmtree(self.tmp / self.dir)
+        for name, part in init_secrets.place(doc).items():
+            f = f"{self.dir}/{name}"
+            (self.tmp / f).parent.mkdir(parents=True, exist_ok=True)
+            (self.tmp / f).write_text(self.sops("encrypt", "--input-type", "yaml", "--output-type", "yaml", "--filename-override", f,
+                                                "/dev/stdin", stdin=yaml.safe_dump(part, sort_keys=True)))
 
     def read(self):
-        return yaml.safe_load(self.sops("decrypt", "--output-type", "yaml", self.file))
+        return {k: v for name in self.files() for k, v in init_secrets.flatten(
+            name, yaml.safe_load(self.sops("decrypt", "--output-type", "yaml", f"{self.dir}/{name}"))).items()}
+
+    def snapshot(self):
+        return {name: (self.tmp / self.dir / name).read_bytes() for name in self.files()}
 
     def fill(self, repo_on=False):
         env = tenant_test_vars.instance_env({"SOPS_AGE_SSH_PRIVATE_KEY_FILE": self.env["SOPS_AGE_SSH_PRIVATE_KEY_FILE"], **(REPO_ON if repo_on else REPO_OFF)})
-        return subprocess.run([sys.executable, str(SCRIPT), "--fill-missing", self.file], cwd=self.tmp, env=env, capture_output=True, text=True, check=False)
+        return subprocess.run([sys.executable, str(SCRIPT), "--fill-missing", self.dir], cwd=self.tmp, env=env, capture_output=True, text=True, check=False)
 
     def test_adds_only_the_missing_token_and_changes_nothing_else(self):
         self.write(OLD)
@@ -126,25 +139,25 @@ class FillMissing(unittest.TestCase):
         self.assertEqual({k: got[k] for k in OLD}, OLD)
         added = r.stdout.split("added ", 1)[1].splitlines()[0].split(", ")
         self.assertLessEqual({"gatus_heartbeat_backup_token", *APP_KEYS, *OK_GENERATED}, set(added))
-        before = (self.tmp / self.file).read_bytes()
+        before = self.snapshot()
         self.assertEqual(self.fill().stdout.strip(), "nothing to add")
-        self.assertEqual((self.tmp / self.file).read_bytes(), before)
+        self.assertEqual(self.snapshot(), before)
 
     def test_the_new_value_is_never_printed_or_left_in_plaintext(self):
         self.write(OLD)
         r = self.fill()
         token = self.read()["gatus_heartbeat_backup_token"]
         self.assertNotIn(token, r.stdout + r.stderr)
-        self.assertNotIn(token, (self.tmp / self.file).read_text())
-        self.assertEqual(sorted(p.name for p in (self.tmp / instance.secrets_dir(Path())).iterdir()), ["edge.sops.yaml"])
+        self.assertTrue(all(token not in (self.tmp / self.dir / name).read_text() for name in self.files()))
+        self.assertTrue(all(re.search(r"^sops:", (self.tmp / self.dir / name).read_text(), re.M) for name in self.files()), self.files())
 
     def test_a_second_run_does_nothing_and_does_not_rewrite_the_file(self):
         self.write(OLD)
         self.fill()
-        before = (self.tmp / self.file).read_bytes()
+        before = self.snapshot()
         r = self.fill()
         self.assertEqual((r.returncode, r.stdout.strip()), (0, "nothing to add"))
-        self.assertEqual((self.tmp / self.file).read_bytes(), before)
+        self.assertEqual(self.snapshot(), before)
 
     def test_several_missing_credentials_are_all_generated_with_the_right_shape(self):
         self.write({k: v for k, v in OLD.items() if k not in ("ntfy_alerts_token", "ntfy_alerts_password_bcrypt")})
@@ -159,11 +172,11 @@ class FillMissing(unittest.TestCase):
         for dropped, repo_on, said in (("desec_token", False, "desec_token"),
                                        ("pgbackrest_tls_client_key", True, "part of the pgBackRest certificate set")):
             self.write({k: v for k, v in OLD.items() if k != dropped})
-            before = (self.tmp / self.file).read_bytes()
+            before = self.snapshot()
             r = self.fill(repo_on)
             self.assertNotEqual(r.returncode, 0, dropped)
             self.assertIn(said, r.stderr)
-            self.assertEqual((self.tmp / self.file).read_bytes(), before, dropped)
+            self.assertEqual(self.snapshot(), before, dropped)
 
     def test_fill_missing_skips_a_disabled_feature(self):
         pgbackrest = set(init_secrets.PKI_KEYS + init_secrets.PGBACKREST_DB_KEYS + init_secrets.PGBACKREST_REPO_KEYS)
@@ -185,17 +198,17 @@ class FillMissing(unittest.TestCase):
             self.assertTrue(self.verify(got["pgbackrest_tls_ca_crt"], got[leaf]), leaf)
         self.assertIn("DNS:edge.ts.example.com", self.openssl("x509", "-noout", "-text", stdin=got["pgbackrest_tls_server_crt"]))
         self.assertNotIn("PRIVATE KEY", r.stdout + r.stderr)
-        before = (self.tmp / self.file).read_bytes()
+        before = self.snapshot()
         self.assertEqual(self.fill(repo_on=True).stdout.strip(), "nothing to add")
-        self.assertEqual((self.tmp / self.file).read_bytes(), before)
+        self.assertEqual(self.snapshot(), before)
 
     def test_the_pgbackrest_leaves_without_their_ca_are_refused(self):
         self.write({k: v for k, v in OLD.items() if k not in init_secrets.PKI_KEYS})  # the DB leaves stay, the CA is gone
-        before = (self.tmp / self.file).read_bytes()
+        before = self.snapshot()
         r = self.fill(repo_on=True)
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("part of the pgBackRest certificate set", r.stderr)
-        self.assertEqual((self.tmp / self.file).read_bytes(), before)
+        self.assertEqual(self.snapshot(), before)
 
     def openssl(self, *args, stdin=None):
         return subprocess.run(["openssl", *args], input=stdin, capture_output=True, text=True, check=True, env=child_env()).stdout
@@ -245,118 +258,36 @@ class FillMissing(unittest.TestCase):
     def test_part_of_a_certificate_set_is_refused_and_the_file_is_left_alone(self):
         for group in (init_secrets.DB_TLS_KEYS, init_secrets.PGBACKREST_DB_KEYS):
             self.write({k: v for k, v in OLD.items() if k != group[0]})
-            before = (self.tmp / self.file).read_bytes()
+            before = self.snapshot()
             r = self.fill(repo_on=True)
             self.assertNotEqual(r.returncode, 0, group)
             self.assertIn("only part of the set", r.stderr)
-            self.assertEqual((self.tmp / self.file).read_bytes(), before)
+            self.assertEqual(self.snapshot(), before)
+
+    def test_each_new_key_goes_to_its_owners_file(self):
+        home = ["db_role_xstockstrat_production_password"]
+        self.write({k: v for k, v in OLD.items() if k not in home})
+        before = self.read()
+        r = self.fill(repo_on=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        decrypt = lambda name: yaml.safe_load(self.sops("decrypt", "--output-type", "yaml", f"{self.dir}/{name}"))  # noqa: E731
+        platform, held = decrypt("platform.sops.yaml"), decrypt("home.sops.yaml")
+        self.assertIn("gatus_heartbeat_backup_token", platform)
+        self.assertTrue(set(home) <= set(held))
+        self.assertEqual({k: v for k, v in self.read().items() if k in before}, before)
+        self.assertTrue(all(init_secrets.owner_file(k) == "home.sops.yaml" for k in held))
+        self.assertIn("internal_api_token", decrypt("tenants/ok.sops.yaml"))
 
     def test_a_file_sops_cannot_decrypt_fails_without_writing(self):
         self.write(OLD)
         self.env["SOPS_AGE_SSH_PRIVATE_KEY_FILE"] = str(self.tmp / "key.pub")  # wrong key
-        before = (self.tmp / self.file).read_bytes()
+        before = self.snapshot()
         self.assertNotEqual(self.fill().returncode, 0)
-        self.assertEqual((self.tmp / self.file).read_bytes(), before)
+        self.assertEqual(self.snapshot(), before)
 
 
 OPERATOR_ENV = {"DESEC_TOKEN": "desec-test-token", "HC_PING_URL": "https://hc.example.test/ping/x",
                 "ADMIN_CONSOLE_PASSWORD": "a" * 20, "NTFY_ADMIN_PASSWORD": "n" * 20}
-
-
-@unittest.skipUnless(shutil.which("sops") and shutil.which("ssh-keygen"), "sops and ssh-keygen are required")
-class Split(unittest.TestCase):
-    tearDown, sops, write = FillMissing.tearDown, FillMissing.sops, FillMissing.write
-    HOME_KEYS = ["db_role_admin_password", "db_role_superadmin_password", *init_secrets.DB_TLS_KEYS]
-
-    def setUp(self):
-        FillMissing.setUp(self)
-        self.dir = str(instance.secrets_dir(Path()))
-        self.old = {**OLD, "ntfy_david_password_bcrypt": "$2b$10$admin"}
-        self.old.pop("ntfy_admin_password_bcrypt")
-
-    def run_split(self):
-        env = tenant_test_vars.instance_env({"SOPS_AGE_SSH_PRIVATE_KEY_FILE": self.env["SOPS_AGE_SSH_PRIVATE_KEY_FILE"], **REPO_ON})
-        return subprocess.run([sys.executable, str(SCRIPT), "--split", self.dir], cwd=self.tmp, env=env, capture_output=True, text=True, check=False)
-
-    def decrypt(self, name):
-        return yaml.safe_load(self.sops("decrypt", "--output-type", "yaml", f"{self.dir}/{name}"))
-
-    def test_split_moves_every_key_exactly_once(self):
-        self.write(self.old)
-        r = self.run_split()
-        self.assertEqual(r.returncode, 0, r.stderr)
-        platform, home = self.decrypt("platform.sops.yaml"), self.decrypt("home.sops.yaml")
-        self.assertEqual(set(platform) & set(home), set())
-        self.assertEqual(set(platform) | set(home), {init_secrets.RENAMED.get(k, k) for k in self.old})
-        self.assertTrue(set(self.HOME_KEYS) <= set(home) and set(self.HOME_KEYS).isdisjoint(platform))
-        self.assertFalse((self.tmp / self.file).exists())
-
-    def test_split_changes_no_value_and_renames_the_ntfy_key(self):
-        self.write(self.old)
-        self.assertEqual(self.run_split().returncode, 0)
-        got = {**self.decrypt("platform.sops.yaml"), **self.decrypt("home.sops.yaml")}
-        self.assertEqual(got, {init_secrets.RENAMED.get(k, k): v for k, v in self.old.items()})
-        self.assertNotIn("ntfy_david_password_bcrypt", got)
-
-    def test_split_prints_only_counts(self):
-        self.write(self.old)
-        r = self.run_split()
-        values = [v for v in self.old.values() if isinstance(v, str) and len(v) > 6]
-        self.assertTrue(all(v not in r.stdout + r.stderr for v in values))
-        self.assertRegex(r.stdout, r"split edge\.sops\.yaml \(\d+ keys\): home\.sops\.yaml \(\d+ keys\), platform\.sops\.yaml \(\d+ keys\)")
-
-    def test_split_is_restartable(self):
-        self.write(self.old)
-        (self.tmp / self.dir).joinpath("platform.sops.yaml").write_text("stale: ENC[x]\n")  # a run killed after its first write
-        r = self.run_split()
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertNotIn("stale", self.decrypt("platform.sops.yaml"))
-        self.assertFalse((self.tmp / self.file).exists())
-
-    def test_split_refuses_an_unplaced_key(self):
-        self.write({**self.old, "zz_unplaced_key": "VALUE-NOT-TO-PRINT"})
-        r = self.run_split()
-        self.assertNotEqual(r.returncode, 0)
-        self.assertIn("zz_unplaced_key", r.stderr)
-        self.assertNotIn("VALUE-NOT-TO-PRINT", r.stdout + r.stderr)
-        self.assertEqual([p.name for p in (self.tmp / self.dir).iterdir()], ["edge.sops.yaml"])
-
-    def test_split_drops_only_the_retired_keys_naming_them(self):
-        retired = {k: f"RETIRED-VALUE-{i}" for i, k in enumerate(sorted(init_secrets.RETIRED))}
-        self.write({**self.old, **retired})
-        r = self.run_split()
-        self.assertEqual(r.returncode, 0, r.stderr)
-        got = {**self.decrypt("platform.sops.yaml"), **self.decrypt("home.sops.yaml")}
-        self.assertEqual(got, {init_secrets.RENAMED.get(k, k): v for k, v in self.old.items()})
-        self.assertIn(f"dropped retired {', '.join(sorted(retired))}", r.stdout)
-        self.assertTrue(all(v not in r.stdout + r.stderr for v in retired.values()))
-        self.assertFalse((self.tmp / self.file).exists())
-
-    def test_split_with_retired_keys_still_refuses_an_unplaced_key(self):
-        self.write({**self.old, "commsgun_admin_password": "x" * 12, "zz_unplaced_key": "v" * 12})
-        r = self.run_split()
-        self.assertNotEqual(r.returncode, 0)
-        self.assertIn("no rule places: zz_unplaced_key;", r.stderr)
-        self.assertEqual([p.name for p in (self.tmp / self.dir).iterdir()], ["edge.sops.yaml"])
-
-    def test_split_refuses_two_names_of_the_ntfy_key_with_different_values(self):
-        self.write({**self.old, "ntfy_admin_password_bcrypt": "$2b$10$other"})
-        r = self.run_split()
-        self.assertNotEqual(r.returncode, 0)
-        self.assertEqual([p.name for p in (self.tmp / self.dir).iterdir()], ["edge.sops.yaml"])
-
-    def test_fill_missing_works_per_file_after_the_split(self):
-        self.write(self.old)
-        self.assertEqual(self.run_split().returncode, 0)
-        before = {**self.decrypt("platform.sops.yaml"), **self.decrypt("home.sops.yaml")}
-        env = tenant_test_vars.instance_env({"SOPS_AGE_SSH_PRIVATE_KEY_FILE": self.env["SOPS_AGE_SSH_PRIVATE_KEY_FILE"], **REPO_ON})
-        r = subprocess.run([sys.executable, str(SCRIPT), "--fill-missing", self.dir], cwd=self.tmp, env=env, capture_output=True, text=True, check=False)
-        self.assertEqual(r.returncode, 0, r.stderr)
-        platform, home = self.decrypt("platform.sops.yaml"), self.decrypt("home.sops.yaml")
-        self.assertIn("gatus_heartbeat_backup_token", platform)
-        self.assertIn("db_role_xstockstrat_production_password", home)
-        self.assertTrue(all({**platform, **home}[k] == v for k, v in before.items()))
-        self.assertTrue(all(init_secrets.owner_file(k) == "home.sops.yaml" for k in home))
 
 
 @unittest.skipUnless(shutil.which("sops") and shutil.which("ssh-keygen"), "sops and ssh-keygen are required")
@@ -407,18 +338,6 @@ class InstanceLayout(unittest.TestCase):
             self.assertEqual({k: v for k, v in after.items() if k != "gatus_heartbeat_backup_token"},
                              {k: v for k, v in before.items() if k != "gatus_heartbeat_backup_token"})
             self.assertEqual(co.recipients("platform.sops.yaml"), [co.recipient])
-
-    def test_the_split_step_divides_an_old_file_and_removes_it(self):
-        for co in self.checkouts():
-            co.write("edge.sops.yaml", {**OLD, "ntfy_david_password_bcrypt": "$2b$10$admin", "ntfy_admin_password_bcrypt": "$2b$10$admin", "ok_internal_api_token": "tok-1"})
-            r = self.step(co, "Split the old file by owner")
-            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-            self.assertEqual(sorted(p.name for p in instance.secrets_dir(co.inst).iterdir()), ["home.sops.yaml", "platform.sops.yaml", "tenants"])
-            self.assertEqual(sorted(p.name for p in (instance.secrets_dir(co.inst) / "tenants").iterdir()), ["ok.sops.yaml"])
-            self.assertEqual(co.read("tenants/ok.sops.yaml"), {"internal_api_token": "tok-1"})
-            self.assertNotIn("ok_internal_api_token", co.read("platform.sops.yaml"))
-            self.assertEqual(co.read("platform.sops.yaml")["ntfy_admin_password_bcrypt"], "$2b$10$admin")
-            self.assertIn("db_role_admin_password", co.read("home.sops.yaml"))
 
     def test_fill_missing_refuses_a_missing_file(self):
         for co in self.checkouts():
@@ -485,7 +404,7 @@ class Registry(unittest.TestCase):
         core = (set(init_secrets.CORE_GENERATED) | set(init_secrets.OPERATOR_KEYS + init_secrets.PKI_KEYS + init_secrets.DB_TLS_KEYS
                                                        + init_secrets.PGBACKREST_DB_KEYS + init_secrets.CORE_HAND_KEYS + init_secrets.PGBACKREST_REPO_KEYS
                                                        + init_secrets.LDAPS_KEYS)
-                | {k + s for k in init_secrets.CORE_OIDC_CLIENT_KEYS for s in ("", "_pbkdf2")} | set(core_secret_keys.LEGACY_KEYS.values()))
+                | {k + s for k in init_secrets.CORE_OIDC_CLIENT_KEYS for s in ("", "_pbkdf2")})
         self.assertEqual(set(core_secret_keys.core_keys()), core)
         tenant = set(FIXTURE_MODEL["owner_secrets"]) | {g["key"] for g in FIXTURE_MODEL["generated_secrets"]}
         self.assertEqual(set(core_secret_keys.core_keys()) & tenant, set())
@@ -500,11 +419,7 @@ class Registry(unittest.TestCase):
     def test_tenant_generated_keys_are_filled_when_missing_and_kept_when_present(self):
         held = {**OLD, **{k: PEM for k in SMTP_TLS}, **{k: "fake" for k in [*init_secrets.GENERATED, *OIDC_PAIR_KEYS] if k not in OK_GENERATED}}
         for present in ({}, {"ok_vapid_private_key": "vapid-OLD"}):
-            written = {}
-            with mock.patch.object(init_secrets, "run", return_value=yaml.safe_dump({**held, **present}).encode()), \
-                    mock.patch.object(init_secrets, "encrypt_to", lambda doc, out: written.update(doc)), \
-                    contextlib.redirect_stdout(io.StringIO()):
-                init_secrets.fill_missing("unused.sops.yaml")
+            written = fill_in_memory({**held, **present})
             self.assertEqual({k: written[k] for k in held | present.keys()}, {**held, **present})
             self.assertEqual(set(written) - set(held) - set(present), set(OK_GENERATED) - set(present))
             if present:
@@ -541,7 +456,7 @@ class Registry(unittest.TestCase):
                      "scripts/check-instance.sh runs this on the owner's instance")
     def test_every_secret_the_roles_use_is_generated_or_known(self):
         known = (set(init_secrets.GENERATED) | set(init_secrets.OPERATOR_KEYS) | set(init_secrets.PKI_KEYS)
-                 | set(init_secrets.DB_TLS_KEYS) | set(init_secrets.PGBACKREST_DB_KEYS) | set(init_secrets.HAND_KEYS) | set(OIDC_PAIR_KEYS) | set(init_secrets.LEGACY_KEYS.values())
+                 | set(init_secrets.DB_TLS_KEYS) | set(init_secrets.PGBACKREST_DB_KEYS) | set(init_secrets.HAND_KEYS) | set(OIDC_PAIR_KEYS)
                  | {k for base in init_secrets.TENANT_TLS_SETS for k in init_secrets.tenant_tls_keys(base)})
         used = secret_keys.used_keys()
         self.assertTrue(used)
@@ -549,32 +464,22 @@ class Registry(unittest.TestCase):
 
 
 
+UNUSED = "unused-secrets-dir"
+
+
 def fill_in_memory(held):
-    """fill_missing against a decrypted document held in memory; openssl runs for real, sops is never called."""
-    real, written = init_secrets.run, {}
-    fake = lambda *cmd, stdin=None: yaml.safe_dump(held).encode() if cmd[0] == "sops" else real(*cmd, stdin=stdin)  # noqa: E731
-    with mock.patch.object(init_secrets, "run", side_effect=fake), \
-            mock.patch.object(init_secrets, "encrypt_to", lambda doc, out: written.update(doc)), \
+    """fill_missing against decrypted files held in memory (flat key names); openssl runs for real, sops is never called.
+    Returns what the files hold afterwards, flat."""
+    written = dict(held)
+    put = lambda doc, out: written.update(init_secrets.flatten(str(Path(out).relative_to(UNUSED)), doc))  # noqa: E731
+    with mock.patch.object(init_secrets, "read_flat", return_value=held), mock.patch.object(init_secrets, "encrypt_to", put), \
             contextlib.redirect_stdout(io.StringIO()):
-        init_secrets.fill_missing("unused.sops.yaml")
+        init_secrets.fill_missing(UNUSED)
     return written
 
 
 def adapted_b64decode(s):
     return base64.b64decode(s.replace(".", "+") + "=" * (-len(s) % 4))
-
-
-class LegacyNtfyKey(unittest.TestCase):
-    def test_fill_missing_accepts_the_old_ntfy_key_name_and_does_not_add_the_new_one(self):
-        held = {**OLD, **{k: PEM for k in SMTP_TLS}, **{k: "fake" for k in init_secrets.GENERATED if k not in SSO_GENERATED}}
-        held["ntfy_david_password_bcrypt"] = held.pop("ntfy_admin_password_bcrypt")
-        written = fill_in_memory(held)
-        self.assertNotIn("ntfy_admin_password_bcrypt", written)
-
-    def test_fill_missing_still_refuses_when_neither_ntfy_key_is_held(self):
-        held = {k: v for k, v in OLD.items() if k != "ntfy_admin_password_bcrypt"}
-        with self.assertRaises(SystemExit):
-            fill_in_memory(held)
 
 
 class Sso(unittest.TestCase):
@@ -622,9 +527,9 @@ class Sso(unittest.TestCase):
         self.assertEqual(set(written) - set(held), set(OIDC_PAIR_KEYS))
         key = init_secrets.OIDC_CLIENT_KEYS[0]
         for half in ({key: "plain-OLD"}, {f"{key}_pbkdf2": "$pbkdf2-sha512$OLD"}):
-            with mock.patch.object(init_secrets, "run", return_value=yaml.safe_dump({**held, **half}).encode()), \
+            with mock.patch.object(init_secrets, "read_flat", return_value={**held, **half}), \
                     mock.patch.object(init_secrets, "encrypt_to") as enc, self.assertRaises(SystemExit) as e:
-                init_secrets.fill_missing("unused.sops.yaml")
+                init_secrets.fill_missing(UNUSED)
             enc.assert_not_called()  # the file is left untouched
             msg = str(e.exception.code)
             self.assertIn(key, msg)
@@ -662,14 +567,15 @@ class SmtpTls(unittest.TestCase):
         written = fill_in_memory(held)
         self.assertEqual({k: written[k] for k in held}, held)  # nothing existing changed
         self.assertEqual(set(written) - set(held), set(SMTP_TLS))
-        self.assertEqual(fill_in_memory({**held, **{k: written[k] for k in SMTP_TLS}}), {})  # a second run adds nothing
+        again = {**held, **{k: written[k] for k in SMTP_TLS}}
+        self.assertEqual(fill_in_memory(again), again)  # a second run adds nothing
 
     def test_fill_missing_refuses_part_of_the_smtp_tls_set(self):
         for k in SMTP_TLS:
             part = {**self.held(), **{o: PEM for o in SMTP_TLS if o != k}}
-            with mock.patch.object(init_secrets, "run", return_value=yaml.safe_dump(part).encode()), \
+            with mock.patch.object(init_secrets, "read_flat", return_value=part), \
                     mock.patch.object(init_secrets, "encrypt_to") as enc, self.assertRaises(SystemExit) as e:
-                init_secrets.fill_missing("unused.sops.yaml")
+                init_secrets.fill_missing(UNUSED)
             enc.assert_not_called()
             self.assertIn("only part of the set", str(e.exception.code))
             self.assertNotIn("BEGIN", str(e.exception.code))
@@ -720,9 +626,9 @@ class TenantSecrets(unittest.TestCase):
     def refused(self, held):
         with mock.patch.multiple(init_secrets, **init_secrets.key_sets(FIXTURE_MODEL, OFF_VARS)), \
                 mock.patch.object(init_secrets, "PGBACKREST_REPO", False), \
-                mock.patch.object(init_secrets, "run", return_value=yaml.safe_dump(held).encode()), \
+                mock.patch.object(init_secrets, "read_flat", return_value=held), \
                 mock.patch.object(init_secrets, "encrypt_to") as enc, self.assertRaises(SystemExit) as e:
-            init_secrets.fill_missing("unused.sops.yaml")
+            init_secrets.fill_missing(UNUSED)
         enc.assert_not_called()
         return str(e.exception.code)
 
@@ -742,7 +648,8 @@ class TenantSecrets(unittest.TestCase):
         old = {"ok_internal_api_token": "tok-OLD"}
         again = self.fill({**held, **old})
         self.assertEqual(again["ok_internal_api_token"], "tok-OLD")  # never replaced
-        self.assertEqual(self.fill({**held, **{k: written[k] for k in set(written) - set(held)}}), {})
+        again = {**held, **{k: written[k] for k in set(written) - set(held)}}
+        self.assertEqual(self.fill(again), again)
         msg = self.refused({**held, "authelia_client_secret_ok": "plain-OLD"})
         self.assertIn("authelia_client_secret_ok", msg)
         self.assertNotIn("OLD", msg)

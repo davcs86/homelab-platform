@@ -8,7 +8,7 @@ auth-file: /var/lib/ntfy/user.db
 auth-default-access: deny-all
 # Declarative (provisioned) users: removing an entry here deletes the user on restart.
 auth-users:
-  - "{{ ntfy_admin_user }}:{{ edge_secrets.ntfy_admin_password_bcrypt | default(edge_secrets.ntfy_david_password_bcrypt) }}:admin"
+  - "{{ ntfy_admin_user }}:{{ edge_secrets.ntfy_admin_password_bcrypt }}:admin"
   - "alerts:{{ edge_secrets.ntfy_alerts_password_bcrypt }}:user"
 auth-access:
   - "alerts:{{ ntfy_alert_topic }}:wo"

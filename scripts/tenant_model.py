@@ -969,8 +969,8 @@ def owned_keys(tenant: dict) -> dict[str, str]:
 
 
 def flat_secrets(tenant: dict, file: Mapping, secrets: Mapping) -> dict:
-    """The secrets the renderer reads: the platform's, with the tenant's own file under its flat key names. A key the file
-    lacks is the platform's, so an instance before the split renders as before."""
+    """The secrets the renderer reads: the platform's, with the tenant's own file under its flat key names; a key the file
+    lacks is the platform's."""
     return {**secrets, **{flat: file[name] for flat, name in owned_keys(tenant).items() if name in file}}
 
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fails when the roles read a key that the instance's committed edge.sops.yaml does not hold (the cause of deploy #11)."""
+"""Fails when the roles read a key that the instance's committed SOPS files do not hold (the cause of deploy #11)."""
 import sys
 import tempfile
 import unittest
@@ -140,24 +140,19 @@ def repo_on():
 class Placement(unittest.TestCase):
     OWNED = {"hub_ca_crt": ("hub", "ca_crt"), "ok_files_key": ("ok-files", "key")}
 
-    def test_once_split_a_tenants_key_is_read_from_its_file_only(self):
+    def test_a_tenants_key_is_read_from_its_file_only(self):
         texts = {"a.yml": "{{ edge_secrets.hub_ca_crt }} {{ edge_secrets['ok_files_key'] }} {{ edge_secrets.core_key }}"}
-        self.assertEqual(secret_keys.misplaced_reads(texts, self.OWNED, True), [
+        self.assertEqual(secret_keys.misplaced_reads(texts, self.OWNED), [
             "a.yml: edge_secrets.hub_ca_crt is in tenants/hub.sops.yaml; read tenant_secrets['hub'].ca_crt",
             "a.yml: edge_secrets.ok_files_key is in tenants/ok-files.sops.yaml; read tenant_secrets['ok-files'].key"])
         ok = {"a.yml": "{{ tenant_secrets.hub.ca_crt }} {{ tenant_secrets['ok-files'].key }} {{ edge_secrets.core_key }}"}
-        self.assertEqual(secret_keys.misplaced_reads(ok, self.OWNED, True), [])
+        self.assertEqual(secret_keys.misplaced_reads(ok, self.OWNED), [])
 
     def test_a_tenant_read_names_a_key_of_that_tenants_file(self):
         texts = {"a.yml": "{{ tenant_secrets.hub.key }} {{ tenant_secrets.other.ca_crt }}"}
-        self.assertEqual(secret_keys.misplaced_reads(texts, self.OWNED, True), [
+        self.assertEqual(secret_keys.misplaced_reads(texts, self.OWNED), [
             "a.yml: tenant_secrets['hub'].key is no key of tenants/hub.sops.yaml",
             "a.yml: tenant_secrets['other'].ca_crt is no key of tenants/other.sops.yaml"])
-
-    def test_before_the_split_every_key_is_read_from_edge_secrets(self):
-        self.assertEqual(secret_keys.misplaced_reads({"a.yml": "{{ edge_secrets.hub_ca_crt }}"}, self.OWNED, False), [])
-        self.assertEqual(secret_keys.misplaced_reads({"a.yml": "{{ tenant_secrets.hub.ca_crt }}"}, self.OWNED, False),
-                         ["a.yml: tenant_secrets['hub'].ca_crt before the split; read edge_secrets"])
 
 
 class Repository(unittest.TestCase):
@@ -187,23 +182,19 @@ class Repository(unittest.TestCase):
         self.assertTrue({"authelia_client_secret_app_web_pbkdf2", "authelia_client_secret_app_staging_web_pbkdf2"} <= used)
 
     def test_every_key_the_roles_read_is_in_the_committed_file(self):
-        held = secret_keys.file_keys()
-        # A stored key under its old name satisfies the new one until the SOPS split renames it, and the old name is
-        # read only as the new one's fallback.
-        legacy = core_secret_keys.LEGACY_KEYS
-        missing = {k for k in secret_keys.used_keys() - held if legacy.get(k) not in held and k not in {o for n, o in legacy.items() if n in held}}
+        missing = secret_keys.used_keys() - secret_keys.file_keys()
         self.assertEqual(missing, set(),
                          f"the core SOPS files lack {sorted(missing)}: run Actions -> init-secrets with fill_missing "
                          "(generated credentials) or add the operator value by hand; see the README beside the instance's SOPS files")
 
     def test_the_instance_reads_each_key_from_the_file_that_holds_it(self):
-        """The cause of the deploy that followed the split: sso_smtp read a tenant's keys from the platform's files."""
+        """The cause of a failed deploy: sso_smtp read a tenant's keys from the platform's files."""
         self.assertEqual(secret_keys.instance_misplaced_reads(), [])
 
     def test_a_file_without_a_token_the_roles_read_is_reported(self):
         """The failure this check exists for: a file from before a key was added."""
-        old = tree({"edge.sops.yaml": "".join(f"{k}: ENC[x]\n" for k in sorted(secret_keys.file_keys() - {"gatus_heartbeat_backup_token"})) + "sops: {}\n"})
-        self.assertIn("gatus_heartbeat_backup_token", secret_keys.used_keys() - secret_keys.file_keys(old / "edge.sops.yaml"))
+        old = tree({"platform.sops.yaml": "".join(f"{k}: ENC[x]\n" for k in sorted(secret_keys.file_keys() - {"gatus_heartbeat_backup_token"})) + "sops: {}\n"})
+        self.assertIn("gatus_heartbeat_backup_token", secret_keys.used_keys() - secret_keys.file_keys(old / "platform.sops.yaml"))
 
 
 if __name__ == "__main__":

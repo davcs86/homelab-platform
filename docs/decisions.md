@@ -232,20 +232,16 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
   GitHub owner names and the ntfy administrator, not tenant or app names (the owner kept those as fixtures for now). The
   edge host's name comes from the inventory (`groups['edge'] | first`, the first host of `edge` in `hosts.yml` for the
   host-key pin), the ntfy administrator from `ntfy_admin_user`, and `node-admin`'s user is a free text checked against
-  `headscale_users`. The ntfy password is `NTFY_ADMIN_PASSWORD` / `ntfy_admin_password_bcrypt`; a stored
-  `ntfy_david_password_bcrypt` still satisfies it (`core_secret_keys.LEGACY_KEYS`) until the SOPS split renames it.
-- **The core's secrets are one SOPS file an owner, read from either layout** (stage 3, task 5, part 1). `init_secrets.py --split`
-  divides `edge.sops.yaml` by `OWNER_OF` (`db_role_*`, `db_tls_*`, `app_gate_*` and the pve and db heartbeat tokens: `home.sops.yaml`;
-  the rest, tenant keys included for now: `platform.sops.yaml`), renames `ntfy_david_password_bcrypt`, compares a SHA-256 of
-  every value, and deletes the old file last; a key no rule places stops it before it writes, but the three retired env-admin
-  keys (`RETIRED`) it leaves out and names. `roles/secrets_load` merges the files into `edge_secrets` and refuses an instance
-  that holds both layouts, so a deploy works before and after the split.
-  The old fallback and layout go in the last part, once the owner has run `split`.
+  `headscale_users`. The ntfy password is `NTFY_ADMIN_PASSWORD` / `ntfy_admin_password_bcrypt` (the SOPS split renamed the old per-person key).
+- **The core's secrets are one SOPS file an owner** (stage 3, task 5). `init_secrets.py` places each key by `OWNER_OF`
+  (`db_role_*`, `db_tls_*`, `app_gate_*` and the pve and db heartbeat tokens: `home.sops.yaml`; the rest: `platform.sops.yaml`),
+  and `roles/secrets_load` merges the two into `edge_secrets`; a missing `platform.sops.yaml` stops the play. The one-time
+  `split` mode that divided the old single `edge.sops.yaml` (part 1) and the fallback to the old ntfy key name went in part 3,
+  once every instance had run it: an instance still on the old file splits with platform v0.2.1 first.
 - **A tenant's own secrets live in `secrets/tenants/<name>.sops.yaml`** (stage 3, task 5, part 2). The file holds the keys of the
   manifest's `secrets` section (`tenant_model.owned_keys`) without the `<tenant>_` prefix; the model keeps the flat names, and
-  `flat_secrets` merges the file over `edge_secrets`, so a key absent from the file still reads from the platform file and an
-  unsplit instance renders as before. Keys of the core's own links (`oidc.web`, `ldap.bind_password`) stay in the platform file.
-  `roles/secrets_load` sets `tenant_secrets` by tenant name; `init_secrets.py` places, splits and fills them like the core files.
+  `flat_secrets` merges the file over `edge_secrets`, so a key absent from the file still reads from the platform file. Keys of the core's own links (`oidc.web`, `ldap.bind_password`) stay in the platform file.
+  `roles/secrets_load` sets `tenant_secrets` by tenant name; `init_secrets.py` places and fills them like the core files.
   The core reads a tenant's key only from that file (`sso_smtp`: `tenant_secrets.<tenant>.<name>`), since `edge_secrets`
   holds the core files alone; the first deploy after the split failed on `sso_smtp` still reading them flat. Rejected:
   merging every tenant's keys back into `edge_secrets`, which undoes the ownership the split made.

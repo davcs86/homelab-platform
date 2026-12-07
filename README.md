@@ -147,8 +147,8 @@ the VPS waits for approval on the `production` environment. **deploy** also asks
      ([`docs/runbooks/alerts.md`](docs/runbooks/alerts.md)).
    - Choose and store (≥ 16 chars, also in your password manager): `ADMIN_CONSOLE_PASSWORD`, `NTFY_ADMIN_PASSWORD`.
 5. **Actions → init-secrets**. Generates ntfy publisher credentials and the pgBackRest mTLS PKI, encrypts everything
-   into `instance/secrets/platform.sops.yaml` and `home.sops.yaml`, commits them. An older instance holds one
-   `edge.sops.yaml`: run the workflow once with `split` to divide it by owner, no value changes.
+   into `instance/secrets/platform.sops.yaml`, `home.sops.yaml` and one `tenants/<name>.sops.yaml` per tenant that owns
+   secrets, commits them.
 6. **Actions → deploy → `bootstrap`**. Opens 22/tcp to the runner's IP only, pins the host key in
    `instance/inventory/known_hosts`, configures everything, mints the `tag:deploy` key, then **closes 22/tcp and proves
    it from the runner** (also on failure). From here on use mode `tailnet`.
