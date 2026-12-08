@@ -232,8 +232,8 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
   them on `examples/instance-home`, where the switches are on. `HOME` is read from `pgbackrest_repo_enabled`, not from a path,
   so a scratch copy of either example behaves like it. The test key and its private half exist once, in `examples/instance`;
   the home example is encrypted to it. Three secret guards name both directories: `history-scan.sh` (and its test), and the
-  recipient check in `ci.yml`. Not done: `test_core_starts_healthy_with_every_switch_off` (no harness starts the core stack
-  without Docker and the real images).
+  recipient check in `ci.yml`. `tenant-stack-test.py`'s `Core` runs site.yml's secrets and model pre_tasks and the stack role
+  as root on the CI runner, skipping the `public_names` tasks, then holds all six core services healthy without restarts.
 - **Owner strings are searched for, not remembered** (stage 3, task 3). `scripts/owner-strings-test.py` reads
   `<instance>/owner-strings.txt` and fails on a tracked file outside `instance/`, the home side and `scripts/owner-instance-test.py`
   that matches, Markdown included (task 6: the specs, plans, handoffs, the commsgun, happybabytracker and SSO runbooks and

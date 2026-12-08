@@ -6,7 +6,8 @@ Without a Docker daemon: the compose template's structure and hardening, `docker
 fails (DOCKER_HOST points nowhere). With a daemon: the role against real projects on stand-in images (the pinned lldap
 image, its entrypoint replaced by sleep), a tenant with a digest that does not exist beside healthy ones, the
 running containers' hardening and uid, and the restart on a secret-file change. A registered tenant's own pinned
-images are started by `scripts/check-instance.sh --start-images`.
+images are started by `scripts/check-instance.sh --start-images`. Core: the stack role, as site.yml runs it, starts the
+core from the example with every switch off, its `public_names` tasks skipped (example.com has no DNS or CA here).
 TENANT_STACK_TEST_REQUIRE_DOCKER=1 turns a skip for want of Docker, ansible-playbook or root into a failure."""
 import copy
 import hashlib
@@ -1169,6 +1170,92 @@ class StartSkip(unittest.TestCase):
         self.assertNotRegex(r.stdout, r"(?m)^  PASS: ")
         self.assertNotIn("did not start", r.stdout)  # --require-rules does not turn an asked-for skip into a failure
         self.assertNotRegex(r.stdout, r"(?m)^FAIL: start images")
+
+
+CORE_PROJECT = "edge"  # compose.yml.j2's project name: the test refuses a host that already runs one
+SWITCHES = {"backup_remote_enabled": False, "pgbackrest_repo_enabled": False, "edge_sites": [], "edge_monitors": []}
+
+
+def apt_candidate(package):
+    """The runner's apt candidate: versions.yml pins the edge's release, which another Ubuntu does not carry."""
+    out = run("apt-cache", "policy", package).stdout
+    return next((line.split(":", 1)[1].strip() for line in out.splitlines() if line.strip().startswith("Candidate:")), "")
+
+
+def root_run(cmd, home: Path):
+    """cmd as root with its own HOME: root's ~/.docker or ~/.ansible in the shared test HOME breaks later non-root runs."""
+    full, env = as_root(cmd, {"HOME": str(home)})
+    return run(*full, env=env, timeout=600)
+
+
+def run_core(work: Path, edge_root: Path, home: Path, args=()):
+    """site.yml's secrets and model pre_tasks, then the stack role, on this host as root; returns (rc, output)."""
+    site = next(p for p in yaml.safe_load((ROOT / "playbooks/site.yml").read_text()) if "hosts" in p)
+    pre = [t for t in site["pre_tasks"] if t["name"] in ("Load secrets", "Tenant registry", "Tenant model")]
+    (work / "playbooks").mkdir(parents=True)
+    (work / "playbooks/group_vars").symlink_to(ROOT / "playbooks/group_vars")
+    (work / "scripts").symlink_to(ROOT / "scripts")  # the role reads {{ playbook_dir }}/../scripts
+    play = [{"name": "Core", "hosts": "edge", "pre_tasks": pre, "roles": ["stack"]}]
+    (work / "playbooks/core.yml").write_text(yaml.safe_dump(play, sort_keys=False))
+    extra = {"edge_root": str(edge_root), "ansible_connection": "local", "ansible_python_interpreter": sys.executable,
+             "python3_yaml_package_version": apt_candidate("python3-yaml")}
+    (work / "vars.json").write_text(json.dumps(extra))
+    env = tenant_test_vars.instance_env({
+        "ANSIBLE_CONFIG": str(ROOT / "ansible.cfg"), "ANSIBLE_ROLES_PATH": str(ROOT / "roles"),
+        "ANSIBLE_FILTER_PLUGINS": str(ROOT / "filter_plugins"), "ANSIBLE_COLLECTIONS_PATH": str(ROOT / "collections"),
+        "ANSIBLE_INVENTORY": str(instance.instance_dir() / "inventory/hosts.yml"),
+        "SOPS_AGE_KEY_FILE": str(tenant_test_vars.EXAMPLE / "secrets/test-age-key.txt"),
+        "ANSIBLE_NOCOLOR": "1", "ANSIBLE_LOCALHOST_WARNING": "false", "HOME": str(home)})
+    cmd, full_env = as_root([ansible_playbook(), str(work / "playbooks/core.yml"), "-e", f"@{work / 'vars.json'}",
+                             "--skip-tags", "public_names", *args], env)
+    r = run(*cmd, env=full_env, cwd=ROOT, timeout=1800)
+    return r.returncode, r.stdout + r.stderr
+
+
+def core_containers():
+    """{service: (state, health, restarts, started_at)} of the core project's containers."""
+    ids = run("docker", "ps", "-aq", "--filter", f"label=com.docker.compose.project={CORE_PROJECT}").stdout.split()
+    out = {}
+    for cid in ids:
+        info = json.loads(run("docker", "inspect", cid).stdout)[0]
+        st = info["State"]
+        out[info["Config"]["Labels"]["com.docker.compose.service"]] = (
+            st["Status"], st.get("Health", {}).get("Status"), info["RestartCount"], st["StartedAt"])
+    return out
+
+
+@unittest.skipIf(tenant_test_vars.HOME, "the core with every switch off: runs on examples/instance")
+@unittest.skipUnless(REQUIRE or (docker_ready() and ansible_playbook() and can_be_root()),
+                     "a Docker daemon, ansible-playbook and root (or sudo -n) are required")
+class Core(unittest.TestCase):
+    def test_core_starts_healthy_with_every_switch_off(self):
+        v = {}
+        for f in sorted(instance.vars_dir().glob("*.yml")):
+            v.update(yaml.safe_load(f.read_text()) or {})
+        self.assertEqual({k: v.get(k) for k in SWITCHES}, SWITCHES)
+        taken = run("docker", "ps", "-aq", "--filter", f"label=com.docker.compose.project={CORE_PROJECT}").stdout.strip()
+        self.assertEqual(taken, "", f"this host already runs a compose project {CORE_PROJECT}: not touching it")
+        d = Path(tempfile.mkdtemp())
+        home = d / "root-home"
+        home.mkdir()
+        self.addCleanup(remove_tree, d)
+        if run("dpkg", "--get-selections", "python3-yaml").stdout.split()[1:] != ["hold"]:  # the role holds it: undo that
+            self.addCleanup(root_run, ["apt-mark", "unhold", "python3-yaml"], home)
+        compose = d / "edge/compose.yml"
+        self.addCleanup(lambda: root_run(["docker", "compose", "-p", CORE_PROJECT, "down", "-v", "--remove-orphans"], home))
+        rc, out = run_core(d / "work", d / "edge", home)
+        self.assertEqual(rc, 0, out[-20000:])
+        services = set(root_run(["docker", "compose", "-f", str(compose), "config", "--services"], home).stdout.split())
+        self.assertEqual(services, {"headscale", "caddy", "gatus", "ntfy", "lldap", "authelia"})
+        first = core_containers()
+        time.sleep(30)  # a crash loop shows as a new StartedAt or a restart count
+        second = core_containers()
+        self.assertEqual(set(second), services, second)
+        for name, (state, health, restarts, started) in second.items():
+            with self.subTest(name):
+                self.assertEqual(state, "running", second)
+                self.assertIn(health, ("healthy", None) if name == "gatus" else ("healthy",), second)
+                self.assertEqual((restarts, started), first[name][2:], (first, second))
 
 
 def _example_model():
