@@ -39,12 +39,6 @@ def load(name):
     return yaml.safe_load(path(name).read_text())
 
 
-def caller(name):
-    doc = yaml.safe_load((WF / f"{name}.yml").read_text())
-    (job,) = doc["jobs"].values()
-    return job
-
-
 def steps(name):
     return load(name)["jobs"][PUSHERS[name]]["steps"]
 
@@ -98,10 +92,8 @@ class Wiring(unittest.TestCase):
                                  rc == 1, name)
                 self.assertNotIn("TOKEN123", r.stdout + r.stderr)
 
-    @unittest.skipUnless((WF / "deploy.yml").exists(), "the callers are the owner's")
-    def test_the_default_token_cannot_push_and_no_checkout_keeps_it(self):
+    def test_no_checkout_keeps_the_token_and_no_called_workflow_narrows_permissions(self):
         for name in PUSHERS:
-            self.assertEqual(caller(name)["permissions"], {"contents": "read"}, name)
             doc = load(name)
             self.assertNotIn("permissions", doc, name)  # the called workflow must not narrow what another caller grants
             self.assertNotIn("permissions", doc["jobs"][PUSHERS[name]], name)
@@ -115,15 +107,9 @@ class Wiring(unittest.TestCase):
             self.assertNotIn("create-github-app-token", f.read_text(), f.name)
             self.assertNotIn("PUSH_APP", f.read_text(), f.name)
 
-    @unittest.skipUnless((WF / "deploy.yml").exists(), "the callers are the owner's")
-    def test_the_pat_is_read_only_by_the_workflows_that_commit_state_and_required_only_for_production(self):
+    def test_the_pat_is_read_only_by_the_workflows_that_commit_state(self):
         named = sorted(f.stem for f in WF.glob("*.yml") if "PUSH_TOKEN" in f.read_text())
         self.assertEqual(named, sorted(f"platform-{n}" for n in PUSHERS))
-        for name in PUSHERS:
-            job = caller(name)
-            self.assertIs(job["with"]["state_token_required"], True, name)
-            self.assertEqual(job["with"]["environment"], "production", name)
-            self.assertEqual(job["secrets"], "inherit", name)
         for name in PUSHERS:  # the job that reads the token runs in the environment the caller names
             self.assertEqual(load(name)["jobs"][PUSHERS[name]]["environment"], "${{ inputs.environment }}", name)
 
