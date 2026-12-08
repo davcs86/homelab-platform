@@ -32,7 +32,6 @@ isolate()  # in-process production code starts its children under the allow-list
 tenant_test_vars.require_example()
 
 WF = ROOT / ".github/workflows/platform-bump-tenants.yml"
-CALLER = ROOT / ".github/workflows/bump-tenants.yml"
 VAR = "ok_mcp_image"
 IMAGE = "ghcr.io/example/ok-mcp"
 OLD = "sha256:" + "09e1e5f2" + "0" * 56
@@ -364,35 +363,7 @@ def script_step():
     return next(s for s in bump_job()["steps"] if "bump-tenant.sh" in s.get("run", ""))
 
 
-HAS_CALLER = CALLER.exists()  # the owner's caller stays out of the platform's tree
-
-
 class Workflow(unittest.TestCase):
-    @unittest.skipUnless(HAS_CALLER, "the caller is the owner's")
-    def test_triggers_are_schedule_and_dispatch_only(self):
-        caller = yaml.safe_load(CALLER.read_text())
-        on = caller[True]  # PyYAML reads the key `on` as True
-        self.assertEqual(sorted(on), ["schedule", "workflow_dispatch"])
-        self.assertEqual(on["schedule"], [{"cron": "23 15 * * *"}])
-        called = load_wf()[True]
-        self.assertEqual(list(called), ["workflow_call"])
-        for inputs in (on["workflow_dispatch"]["inputs"], {k: v for k, v in called["workflow_call"]["inputs"].items()
-                                                           if not k.startswith(("platform_", "instance_"))}):
-            self.assertEqual(list(inputs), ["tenant", "digests"])
-            for name, i in inputs.items():
-                self.assertIs(i.get("required", False), False, name)
-                self.assertEqual(i.get("default", ""), "", name)
-        (job,) = caller["jobs"].values()
-        self.assertEqual(job["uses"], f"./.github/workflows/{WF.name}")
-        self.assertEqual({k: job["with"][k] for k in ("tenant", "digests")}, {"tenant": "${{ inputs.tenant }}", "digests": "${{ inputs.digests }}"})
-
-    @unittest.skipUnless(HAS_CALLER, "the caller is the owner's")
-    def test_the_caller_grants_exactly_what_the_bump_job_asks_for_and_inherits_its_secrets(self):
-        (job,) = yaml.safe_load(CALLER.read_text())["jobs"].values()
-        self.assertEqual(job["permissions"], bump_job()["permissions"])
-        self.assertEqual(job["secrets"], "inherit")  # the optional TENANT_READ_TOKEN; the workflow token reaches it by itself
-        self.assertNotIn("secrets.", CALLER.read_text())
-
     def test_permissions_are_read_by_default_and_write_only_in_bump(self):
         wf = load_wf()
         self.assertEqual(wf["permissions"], {"contents": "read"})
@@ -468,7 +439,7 @@ class Workflow(unittest.TestCase):
             self.assertEqual(s.get("shell"), "bash", s["run"])
 
     def test_no_per_tenant_bump_workflow_remains(self):
-        self.assertEqual(sorted(p.name for p in WF.parent.glob("*bump*")), (["bump-tenants.yml"] if HAS_CALLER else []) + ["platform-bump-tenants.yml"])
+        self.assertEqual(sorted(p.name for p in WF.parent.glob("*bump*")), ["platform-bump-tenants.yml"])
 
 
 def run_matrix_step(tenant="", digests=""):

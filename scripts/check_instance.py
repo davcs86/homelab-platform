@@ -247,13 +247,29 @@ def start_images(render_dir, *args):
     sys.exit(1 if failed else 0)
 
 
-REMOTE_CALL = re.compile(r"^([\w.-]+/[\w.-]+)/\.github/workflows/[\w.-]+@(.+)$")
+REMOTE_CALL = re.compile(r"^([\w.-]+/[\w.-]+)/\.github/workflows/([\w.-]+)@(.+)$")
 OWN_COMMIT = "${{ github.sha }}"  # what a local call passes: the called workflow runs at the caller's commit
+HOME = "home-"  # a called workflow of the home side; every other one is the platform's
+
+
+def _one_pin(calls, what):
+    """(problems, (repository, ref) or None): calls must name one commit, by full SHA when remote."""
+    problems = []
+    for name, repo, ref, _ in calls:
+        if repo and not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", ref):  # 64: a SHA-256 repository
+            problems.append(f"{name}: pins {repo}@{ref}, which is not a full commit SHA")
+    pins = {}
+    for name, repo, ref, _ in calls:
+        pins.setdefault((repo or "this repository", ref), []).append(name)
+    if len(pins) > 1:
+        problems.append(f"the callers name more than one {what} commit: "
+                        + "; ".join(f"{repo}@{ref} ({', '.join(sorted(set(names)))})" for (repo, ref), names in sorted(pins.items())))
+    return problems, (next(iter(sorted(pins))) if pins else None)
 
 
 def caller_pins(directory):
     """(problems, summary) for the jobs in directory that call a reusable workflow; summary is None when there is none."""
-    calls = []  # (file, repository or None for a local call, ref, with)
+    platform, home = [], []  # (file, repository or None for a local call, ref, with)
     problems = []
     for f in sorted(p for p in Path(directory).glob("*.y*ml") if p.is_file()):
         doc = yaml.safe_load(f.read_text())
@@ -263,27 +279,32 @@ def caller_pins(directory):
                 continue
             remote = REMOTE_CALL.match(uses)
             if remote:
-                calls.append((f.name, remote[1], remote[2], job.get("with") or {}))
+                repo, called, ref = remote[1], remote[2], remote[3]
             elif uses.startswith("./.github/workflows/"):
-                calls.append((f.name, None, OWN_COMMIT, job.get("with") or {}))
+                repo, called, ref = None, uses.rsplit("/", 1)[1], OWN_COMMIT
             else:
                 problems.append(f"{f.name}: uses {uses!r} is neither <owner>/<repo>/.github/workflows/<file>@<commit> nor a local workflow")
-    if not calls and not problems:
+                continue
+            (home if called.startswith(HOME) else platform).append((f.name, repo, ref, job.get("with") or {}))
+    if not platform and not home and not problems:
         return [], None
-    for name, repo, ref, given in calls:
-        if repo and not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", ref):  # 64: a SHA-256 repository
-            problems.append(f"{name}: pins {repo}@{ref}, which is not a full commit SHA")
+    for name, _, _, given in platform:
         for gone in ("platform_ref", "platform_repository"):
             if gone in given:
                 problems.append(f"{name}: {gone} is not an input of the called workflow; it runs at the commit its uses: names")
-    pins = {}
-    for name, repo, ref, _ in calls:
-        pins.setdefault((repo or "this repository", ref), []).append(name)
-    if len(pins) > 1:
-        problems.append("the callers name more than one platform commit: "
-                        + "; ".join(f"{repo}@{ref} ({', '.join(sorted(set(names)))})" for (repo, ref), names in sorted(pins.items())))
-    (repo, ref), _ = next(iter(sorted(pins.items()))) if pins else ((None, None), None)
-    return problems, f"{len(calls)} caller(s) at {repo}@{ref}"
+    found, platform_pin = _one_pin(platform, "platform")
+    problems += found
+    found, home_pin = _one_pin(home, "home")
+    problems += found
+    for name, _, _, given in home:
+        named = (given.get("platform_repository"), given.get("platform_ref"))
+        if None in named:
+            problems.append(f"{name}: a home caller passes platform_repository and platform_ref")
+        elif platform_pin and platform_pin[0] != "this repository" and named != platform_pin:
+            problems.append(f"{name}: runs the platform at {named[0]}@{named[1]}, not at {platform_pin[0]}@{platform_pin[1]} "
+                            "as the platform callers do")
+    summary = [f"{len(c)} {kind}caller(s) at {pin[0]}@{pin[1]}" for c, kind, pin in ((platform, "", platform_pin), (home, "home ", home_pin)) if c]
+    return problems, "; ".join(summary)
 
 
 def callers(directory=None):
