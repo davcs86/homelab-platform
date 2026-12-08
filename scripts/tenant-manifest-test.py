@@ -43,7 +43,8 @@ PLATFORM = {
     "edge_sites": [{"name": "portal", "kind": "app", "hostname": "app.public.example.com", "zone": "public"}],
     "edge_monitors": [{"name": "proxmox-host", "group": "machines", "url": "tcp://pve.example.test:8006", "interval": "1m",
                        "client": "tailnet", "conditions": ["[CONNECTED] == true"]}],
-    "authelia_oidc_clients": [{"id": "portal-web", "kind": "web", "group": "portal", "key": "authelia_client_secret_portal_web"}],
+    "authelia_oidc_clients": [{"id": "portal-web", "kind": "web", "group": "portal", "key": "authelia_client_secret_core_portal_web_pbkdf2"}],
+    "db_workloads": [{"password_key": "db_role_portal_password"}],
     "sso_groups": ["sso_people", "portal"],
     "lldap_base_dn": "dc=example,dc=test", "authelia_ldap_bind_user": "authelia",
     "ratelimit": {"login": {"events": 5, "window": "1m"}, "login_hourly": {"events": 30, "window": "1h"},
@@ -746,15 +747,32 @@ class CoreNames(unittest.TestCase):
                              lambda v, n=name: v["edge_links"][0].update(name=n))
 
     def test_a_tenant_key_is_no_core_key(self):
-        for key, keyset in tenant_model.core_secret_keys.core_keys().items():
+        for key, source in tenant_model.core_secret_keys.core_keys(VARS, {}).items():
             with self.subTest(key):
-                self.refused(rf"^ok: SOPS key {key} is already claimed by the core \({keyset}, scripts/core_secret_keys\.py\)$", None,
+                self.refused(rf"^ok: SOPS key {key} is already claimed by the core \({re.escape(source)}\)$", None,
                              lambda v, k=key: v["edge_tenants"][0]["secret_keys"].update(admin_username=k))
         reg, files = rename_ok_files("lldap-jwt")  # tenant lldap-jwt's secret `secret` is lldap_jwt_secret
         self.refused(r"^lldap-jwt: SOPS key lldap_jwt_secret is already claimed by the core \(CORE_GENERATED, ",
                      {"ok-files": lambda m: (files(m), m["secrets"].update(secret={"source": "generated", "kind": "token", "length": 32}))}, reg)
-        self.refused(r"^xstockstrat-web: SOPS key authelia_client_secret_xstockstrat_web is already claimed by the core \(CORE_OIDC_CLIENT_KEYS, ",
-                     *renamed_ok("xstockstrat-web"))
+        legacy = {**VARS, "authelia_oidc_clients": VARS["authelia_oidc_clients"]
+                  + [{"id": "legacy", "kind": "web", "group": "portal", "key": "authelia_client_secret_legacy_web_pbkdf2"}]}
+        self.refused(r"^legacy-web: SOPS key authelia_client_secret_legacy_web is already claimed by the core \(authelia_oidc_clients\)$",
+                     *renamed_ok("legacy-web"), vars=legacy)
+
+    def test_the_inventory_keys_are_the_cores(self):
+        """A DB workload's password, a core client's secret and both its halves, and a host's gate key in hosts.yml."""
+        d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        instance.inventory_file(d).parent.mkdir(parents=True)
+        instance.inventory_file(d).write_text(yaml.safe_dump({"all": {"children": {"apps": {"hosts": {"a": {"gate_sops_key": "app_gate_a_public_key"}}}}}}))
+        keys = tenant_model._core(VARS, d)["keys"]
+        self.assertEqual(keys["app_gate_a_public_key"], "the core (gate_sops_key, hosts.yml)")
+        self.assertEqual(keys["db_role_portal_password"], "the core (db_workloads)")
+        for k in ("authelia_client_secret_core_portal_web", "authelia_client_secret_core_portal_web_pbkdf2"):
+            self.assertEqual(keys[k], "the core (authelia_oidc_clients)")
+        bad = {**VARS, "authelia_oidc_clients": [{**VARS["authelia_oidc_clients"][0], "key": "authelia_client_secret_core_portal_web"}]}
+        with self.assertRaisesRegex(tenant_model.TenantError, r"^registry: authelia_oidc_clients: key authelia_client_secret_core_portal_web does not end in _pbkdf2$"):
+            tenant_model._core(bad, d)
 
     def test_a_route_takes_no_core_hostname(self):
         for zone, label, source in (("public", "auth", "authelia_public_hostname"), ("public", "app", "edge site portal"),
@@ -822,10 +840,11 @@ class CoreNames(unittest.TestCase):
         task = next(t for t in site["pre_tasks"] if t.get("name") == "Tenant model")
         passed = dict(re.findall(r"'(\w+)': (\w+)", task["vars"]["_tenant_inputs"]))
         self.assertEqual({k: v for k, v in passed.items() if k != v}, {})
-        self.assertLessEqual(set(tenant_model.CORE_INPUT_VARS), set(passed))
+        self.assertLessEqual(set(tenant_model.CORE_INPUT_VARS + tenant_model.CORE_OPTIONAL_INPUT_VARS), set(passed))
         real = tenant_model.load_vars(*instance.edge_vars_files())
         pins = {e["images"][k]["pin"] for e in real["edge_tenants"] for k in e["images"]}
-        tenant_model.build({k: real[k] for k in set(passed) | pins}, instance.instance_dir())
+        optional = set(tenant_model.CORE_OPTIONAL_INPUT_VARS)  # `| default([])` in site.yml
+        tenant_model.build({k: real[k] for k in (set(passed) - optional) | pins} | {k: real.get(k) or [] for k in optional}, instance.instance_dir())
 
 
 def set_path(path, value):

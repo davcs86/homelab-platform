@@ -111,7 +111,7 @@ a tenant that fails to start leaves the core and the other tenants running.
 | `instance/tenants/registry.yml` | the tenant registry and core links (shape: `schemas/tenant-registry.schema.json`) |
 | `versions.yml`, `roles/db_host/versions.yml` | core and database-host pins (rationale in `docs/versions.md`) |
 | `instance/secrets/` | SOPS files only (`instance/secrets/README.md`) |
-| `.github/workflows/` | `ci`; the reusable `platform-deploy`, `platform-verify`, `platform-init-secrets`, `platform-node-admin`, `platform-bump-tenants`, `platform-check-instance`, and the home side's `home-db-host`, `home-app-host`, which hold every step. A config repository's callers hold only triggers and one call (`docs/decisions.md`). `db-host` and `app-host` stay until the config repository's home callers have run |
+| `.github/workflows/` | `ci`; the reusable `platform-deploy`, `platform-verify`, `platform-init-secrets`, `platform-node-admin`, `platform-bump-tenants`, `platform-check-instance`, and the home side's `home-db-host`, `home-app-host`, which hold every step. A config repository's callers hold only triggers and one call (`docs/decisions.md`). |
 
 ## Rebuild from scratch
 
@@ -153,7 +153,7 @@ the VPS waits for approval on the `production` environment. **deploy** also asks
    `instance/inventory/known_hosts`, configures everything, mints the `tag:deploy` key, then **closes 22/tcp and proves
    it from the runner** (also on failure). From here on use mode `tailnet`.
 7. **Actions → verify**. External scan + HTTPS/routing/rate-limit checks, then the tailnet test node and a backup drill.
-   The xstockstrat UI health check (`/trader/api/health`) is temporarily non-fatal: it warns while the app is offline.
+   Every target comes from the instance (`scripts/verify-external.py`); an offline app fails Gatus, not verify.
 8. **Home side**: see [`docs/runbooks/home-side.md`](docs/runbooks/home-side.md).
 
 Rebuilding onto a new droplet: delete the old droplet in DO, run `provision` (re-attaches the same reserved IP, so no

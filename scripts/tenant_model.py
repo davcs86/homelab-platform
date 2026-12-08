@@ -22,6 +22,7 @@ import jinja2
 import yaml
 
 import core_secret_keys
+import instance
 from jsonschema import Draft202012Validator, validators
 from jsonschema.exceptions import SchemaError, ValidationError, best_match
 from referencing import Registry
@@ -308,6 +309,7 @@ CORE_GATUS_ENDPOINTS = re.findall(r"^  - name: ([a-z0-9][a-z0-9-]*)$", (CORE_TEM
 # The inventory variables the model reads to compare tenants with the core; site.yml's "Tenant model" passes each.
 CORE_INPUT_VARS = CORE_PORT_VARS + CORE_CADDY["hostname_vars"] + ("edge_sites", "edge_monitors", "authelia_oidc_clients", "sso_groups",
                                                                     "lldap_base_dn", "authelia_ldap_bind_user")
+CORE_OPTIONAL_INPUT_VARS = ("db_workloads",)  # absent on an edge without a database host; site.yml passes it defaulted
 
 
 class TenantError(Exception):
@@ -781,11 +783,16 @@ def _check_references(tenant: dict, setting_decl: dict) -> None:
                     raise TenantError(tenant["name"], f"services.{s['key']}.env.{var}: when names {v['when']}, not a boolean setting")
 
 
-def _core(vars: dict) -> dict:
+def _core(vars: dict, root: Path) -> dict:
     """What the core owns, by class, each with the source a refusal names (never a value but a name)."""
     missing = [n for n in CORE_INPUT_VARS if n not in vars]
     if missing:
         raise TenantError("registry", f"core variables missing: {', '.join(missing)}")
+    hosts = yaml.safe_load(f.read_text()) if (f := instance.inventory_file(root)).is_file() else {}
+    try:
+        core_keys = core_secret_keys.core_keys(vars, hosts)
+    except ValueError as e:
+        raise TenantError("registry", str(e)) from None
     bind_user = vars["authelia_ldap_bind_user"]
     if bind_user.lower().startswith(LDAP_ACCOUNT_PREFIX):
         raise TenantError("registry", f"authelia_ldap_bind_user {bind_user} is in the directory accounts' namespace ({LDAP_ACCOUNT_PREFIX})")
@@ -796,7 +803,7 @@ def _core(vars: dict) -> dict:
     zones |= {f"{s['name']}{x}": f"the core (edge site {s['name']})" for s in sites for x in CORE_CADDY["site_zone_suffixes"]}
     return {
         "ports": {**CORE_HOST_PORTS, **{int(vars[n]): n for n in CORE_PORT_VARS}}, "hostnames": hostnames, "zones": zones,
-        "keys": {k: f"the core ({name}, scripts/core_secret_keys.py)" for k, name in core_secret_keys.core_keys().items()}
+        "keys": {k: f"the core ({source})" for k, source in core_keys.items()}
         | {m["key"]: f"the core (heartbeat {m['name']}, edge_monitors)" for m in vars["edge_monitors"] if m.get("kind") == "heartbeat"},
         "derived": {
             "OIDC client id": {c["id"]: f"core client {c['id']} (authelia_oidc_clients)" for c in vars["authelia_oidc_clients"]},
@@ -889,7 +896,7 @@ def build(vars: dict, root: Path) -> dict:
     if len(set(names)) != len(names):
         raise TenantError("registry", "a tenant name repeats")
     _check_names(registry)
-    core = _core(vars) if registry["edge_tenants"] else None
+    core = _core(vars, root) if registry["edge_tenants"] else None
 
     links_by_tenant, directory_links = {}, {}
     for lk in registry["edge_links"]:

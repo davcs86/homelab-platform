@@ -650,7 +650,7 @@ class ChildEnvironment(unittest.TestCase):
 _GROUPS = yaml.safe_load(instance.inventory_file().read_text())["all"]["children"]
 UNREACHABLE = {"all": {"vars": {"ansible_host": "127.0.0.1", "ansible_port": 1}, "children": {
     group: {"hosts": {h: None for h in body["hosts"]}} for group, body in _GROUPS.items()}}}
-STAGING_APP = next((h for h in _GROUPS.get("apps", {}).get("hosts", {}) if h.endswith("-staging")), None)  # as app-host.yml limits a run
+STAGING_APP = next((h for h in _GROUPS.get("apps", {}).get("hosts", {}) if h.endswith("-staging")), None)  # as home-app-host.yml limits a run
 LIMIT_HOST = STAGING_APP or next(iter(_GROUPS["edge"]["hosts"]))  # the trimmed example has no app host
 WARNING = "[WARNING]"
 
@@ -696,7 +696,7 @@ class Plays(unittest.TestCase):
 
     def test_the_refusal_holds_under_limit_and_tags(self):
         half = clean_env(PLATFORM_INSTANCE_DIR=str(self.other))
-        cases = (("app.yml", "--limit", LIMIT_HOST),  # as .github/workflows/app-host.yml runs it
+        cases = (("app.yml", "--limit", LIMIT_HOST),  # as .github/workflows/home-app-host.yml runs it
                  *((("app.yml", "--limit", "apps"),  # two hosts: the failure stops both
                     ("db.yml", "--limit", "db", "--tags", "nothing-matches")) if "apps" in _GROUPS else ()),
                  ("site.yml", "--tags", "base"))
