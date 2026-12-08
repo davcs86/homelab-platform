@@ -142,10 +142,10 @@ class Rewrite(unittest.TestCase):
 
     def test_the_cli_prints_the_outputs_and_errors_on_one_line(self):
         r = subprocess.run([sys.executable, str(ROOT / "scripts/bump_platform.py"), "rewrite", "--workflows", self.d, "--repository", REPO,
-                            "--commit", NEW, "--tag", "v0.2.6"], env=child_env(), capture_output=True, text=True, check=False)
+                            "--commit", NEW, "--tag", "v0.2.6"], env=tenant_test_vars.instance_env({}), capture_output=True, text=True, check=False)
         self.assertEqual((r.returncode, r.stdout), (0, f"changed=true\nprevious={OLD}\n"), r.stderr)
         r = subprocess.run([sys.executable, str(ROOT / "scripts/bump_platform.py"), "pick", "--now", str(NOW)], input="not json",
-                           env=child_env(), capture_output=True, text=True, check=False)
+                           env=tenant_test_vars.instance_env({}), capture_output=True, text=True, check=False)
         self.assertEqual((r.returncode, r.stderr), (1, "bump_platform: the releases list is not JSON\n"))
 
 
