@@ -35,6 +35,21 @@ after the checkouts, before anything changes on the droplet or in a repository (
 message pointing here; the push step repeats the check. `scripts/workflow-push-test.py` checks all of this in CI, including
 that `PUSH_TOKEN` is named only by `platform-deploy`, `platform-init-secrets` and `platform-node-admin`, and the callers pass it only with the `production` environment.
 
+## The platform bump token
+
+`bump-platform` edits `.github/workflows/*.yml`, which neither the workflow token nor `PUSH_TOKEN` may push. It reads
+**`PLATFORM_BUMP_TOKEN`** from the environment **`platform-bump`**, and only pushes branch `bump/platform` and opens or
+updates its pull request; `main` still takes your merge.
+
+1. **Create the environment** `platform-bump` (Settings → Environments), *Deployment branches and tags* → *Selected branches
+   and tags* → `main`, no required reviewers (the weekly schedule runs unattended). Do this before step 3.
+2. **Create a fine-grained token**: *Only select repositories* → the config repositories that run `bump-platform`; repository
+   permissions **Contents**, **Workflows** and **Pull requests**, each *Read and write*, nothing else; an expiry date.
+3. **Store it** as the secret `PLATFORM_BUMP_TOKEN` in that environment, not as a repository secret.
+
+Without it the run fails in its first step, before any call, naming this section. A pull request this token opens starts `ci`
+by itself, so the workflow dispatches nothing. Rotate and revoke it as below.
+
 ## Rotating or revoking
 
 - Rotate before the expiry date: create a new token, replace `PUSH_TOKEN`, delete the old token. An expired token shows up as

@@ -1,0 +1,64 @@
+---
+name: platform-bump-platform
+
+# Called by an instance's bump-platform workflow: one PR moving every caller to one platform release; merging deploys nothing.
+# Its token can push workflow files, so it lives in the platform-bump environment, which only main may use.
+on:
+  workflow_call:
+    inputs:
+      instance_path:
+        description: The instance directory inside the caller's repository
+        type: string
+        default: .
+      tag:
+        description: Pin this release (vX.Y.Z), skipping the cooldown; empty pins the newest release out 14 days
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  bump:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: platform-bump
+    concurrency:
+      group: bump-platform
+      cancel-in-progress: true
+    defaults:
+      run:
+        working-directory: platform
+    env:
+      PLATFORM_INSTANCE_DIR: ../${{ inputs.instance_path }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false   # bump-platform.sh puts GH_TOKEN in the push URL only
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository || github.repository }}
+          ref: ${{ job.workflow_sha || 'unresolved-platform-commit' }}
+          path: platform
+          persist-credentials: false
+      - uses: ./platform/.github/actions/instance
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.13"
+      - run: pip install -r requirements.txt
+        shell: bash
+      - name: Pin the release and open the pull request
+        env:
+          TAG: ${{ inputs.tag }}
+          GH_TOKEN: ${{ secrets.PLATFORM_BUMP_TOKEN }}
+          GH_REPO: ${{ github.repository }}   # gh must not infer the repository from the platform's tree
+          PLATFORM_REPOSITORY: ${{ job.workflow_repository || github.repository }}
+        shell: bash
+        run: scripts/bump-platform.sh
+      - name: The platform's tree is unchanged
+        if: always()
+        shell: bash
+        run: |
+          changed="$(git status --porcelain)"
+          [ -z "$changed" ] || { echo "::error::this run wrote into the platform's tree; the paths follow"; echo "$changed"; exit 1; }

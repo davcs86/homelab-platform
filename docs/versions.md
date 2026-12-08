@@ -94,3 +94,12 @@ not cover what it cannot parse: the three pin files above (digests, checksums, a
 collections), the Caddy Dockerfile (its images arrive as build args from `versions.yml`), the Jinja compose templates and
 `templates/app-deploy/` (not a workflow path). Merge a Dependabot PR only after updating the matching row above in the
 same PR; the tenant image digests stay with `bump-tenants` (rows in the instance's `docs/tenant-versions.md`).
+
+## The platform release an instance pins
+
+An instance's callers pin one platform commit, its tag in a trailing comment; the home callers repeat it as `platform_ref`.
+The instance's `bump-platform` workflow (calling `platform-bump-platform`, running `scripts/bump-platform.sh`) moves all of
+them in one pull request on branch `bump/platform`: weekly to the highest release out 14 days or more, or on dispatch to
+the tag named. It never pins an older release than the callers' and does not propose a release whose PR was closed
+unmerged. Its token can push workflow files: `docs/runbooks/github-push-token.md` § The platform bump token. The config
+repositories' Dependabot ignores the platform, whose `platform_ref` inputs it would leave behind.
