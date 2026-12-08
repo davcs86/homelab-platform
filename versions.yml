@@ -3,7 +3,7 @@
 # 2026-11-22 for known CVEs. Rationale per pin lives in docs/versions.md.
 ubuntu_image: ubuntu-26-04-x64
 
-headscale_image: "ghcr.io/juanfont/headscale:v0.29.4@sha256:8833f828b414c0907b7e5c71da76473216fe17cce0818a166b536ec552c0903f"
+headscale_image: "ghcr.io/juanfont/headscale:v0.29.8@sha256:f549a444481d7ab0ad8b506a7ee43cadb00001a20fbaec34b56f8ccb136735e0"
 
 caddy_version: "2.11.9"
 caddy_builder_image: "caddy:2.11.9-builder@sha256:f9beaa5ddbe7df6f26ebbcf9cbf44e05a1917b9bba464f0c3229038d7e2e6e13"
@@ -33,7 +33,7 @@ docker_packages_debian13:
   docker-buildx-plugin: "0.37.1-1~debian.13~trixie"
   docker-compose-plugin: "5.5.1-1~debian.13~trixie"
 
-# Newest client inside headscale v0.29.4's generated capability table (tops out at 1.98).
+# Newest client inside headscale v0.29.8's generated capability table (tops out at 1.98).
 tailscale_package_version: "1.98.10"
 # Runner-side static build of the same version (deploy/verify workflows).
 tailscale_tgz_amd64_sha256: 52490ce0832b245857e2afef7426d6ae5a4b49fb391412833cc95729bd23f7de
