@@ -48,15 +48,8 @@ jobs:
           {
             echo "ip=$(awk -F'"' '/^do_reserved_ipv4:/{print $2}' "$EDGE_VARS_DIR/generated.yml")"
             echo "hs=hs.$d"
-            echo "app=xstockstrat.public.$d"
-            echo "staging=xstockstrat-staging.public.$d"
-            echo "other=other.$d"
             echo "auth=auth.public.$d"
             echo "lldap=lldap.private.$d"
-            echo "commsgun=commsgun.public.$d"
-            echo "commsgun_old=commsgun.private.$d"
-            echo "happybaby=happybaby.public.$d"
-            echo "happybaby_old=happybaby.private.$d"
           } >> "$GITHUB_OUTPUT"
       - run: sudo apt-get install -y -q nmap
 
@@ -87,45 +80,6 @@ jobs:
           echo | openssl s_client -connect "${{ steps.t.outputs.hs }}:443" -servername "${{ steps.t.outputs.hs }}" 2>/dev/null \
             | openssl x509 -noout -issuer -subject -enddate
 
-      - name: Public routes - /agent proxied, UI public, other agent paths 404, login rate limited
-        run: |
-          u="https://${{ steps.t.outputs.app }}"
-          code() { curl -s -o /dev/null -w '%{http_code}' "$@"; }
-          a="$(code -X POST "$u/agent")"; echo "POST /agent -> $a (401 = app up and demanding OAuth, 502 = app offline)"
-          [ "$a" != 404 ]
-          m="$(curl -fsS "$u/agent/.well-known/oauth-protected-resource" || true)"; echo "metadata: ${m:-<app offline>}"
-          # TODO(verify): restore fail-closed once xstockstrat runs (app offline -> Caddy 502).
-          c="$(code "$u/trader/api/health")"; echo "GET /trader/api/health -> $c"
-          [ "$c" = 200 ] || echo "::warning title=xstockstrat unreachable::GET /trader/api/health -> $c; app check is temporarily non-fatal"
-          for p in /agent/api/tools /agent/anything; do
-            c="$(code "$u$p")"; echo "GET $p -> $c"; [ "$c" = 404 ]
-          done
-          codes=""; for _ in 1 2 3 4 5 6 7; do codes+="$(code -X POST -H 'content-type: application/json' -d '{}' "$u/api/auth/login") "; done
-          echo "7x POST /api/auth/login -> $codes"
-          grep -q 429 <<<"$codes"
-
-      - name: Staging public route - agent proxied, tool catalog private, unknown names refused, login rate limited
-        run: |
-          h="${{ steps.t.outputs.staging }}"; u="https://$h"
-          code() { curl -s --max-time 15 -o /dev/null -w '%{http_code}' "$@" || true; }
-          fail=0
-          echo | openssl s_client -connect "$h:443" -servername "$h" 2>/dev/null | openssl x509 -noout -issuer -enddate
-          ! curl -sS --max-time 10 "http://$h/" -o /dev/null -w '%{http_code}\n' | grep -qx 200
-          a="$(code -X POST "$u/agent")"; echo "POST /agent -> $a (401 = app up and demanding OAuth, 502 = app offline)"
-          [ "$a" != 404 ] && [ "$a" != 000 ] || fail=1
-          echo "POST /agent over HTTP/1.1 -> $(code --http1.1 -X POST "$u/agent")"
-          echo "GET /.well-known/oauth-protected-resource/agent -> $(code "$u/.well-known/oauth-protected-resource/agent")"
-          echo "GET /trader -> $(code "$u/trader")"
-          [ "$fail" = 0 ] || curl -sv --max-time 15 -X POST "$u/agent" -o /dev/null 2>&1 | tail -30
-          c="$(code "$u/agent/api/tools")"; echo "GET /agent/api/tools -> $c"; [ "$c" = 404 ] || fail=1
-          h="${{ steps.t.outputs.other }}"
-          o="$(code --resolve "$h:443:${{ steps.t.outputs.ip }}" "https://$h/")"
-          echo "unknown name on 443 -> $o"; [ "$o" = 404 ] || [ "$o" = 000 ] || fail=1
-          codes=""; for _ in 1 2 3 4 5 6 7; do codes+="$(code -X POST -H 'content-type: application/json' -d '{}' "$u/api/auth/login") "; done
-          echo "7x POST /api/auth/login -> $codes"
-          grep -q 429 <<<"$codes" || fail=1
-          [ "$fail" = 0 ]
-
       - name: SSO portal - health, exact issuer, JWKS, login limit; lldap not public
         run: |
           u="https://${{ steps.t.outputs.auth }}"
@@ -142,25 +96,9 @@ jobs:
           c="$(code --resolve "$h:443:${{ steps.t.outputs.ip }}" "https://$h/health")"
           echo "lldap from outside -> $c"; [ "$c" = 000 ]
 
-      - name: commsgun dashboard - public, login limited; old private name not public
-        run: |
-          code() { curl -s --max-time 15 -o /dev/null -w '%{http_code}' "$@" || true; }
-          u="https://${{ steps.t.outputs.commsgun }}"
-          curl -fsS --max-time 15 "$u/healthz" | jq -e '.status == "ok"'
-          codes=""; for _ in 1 2 3 4 5 6; do codes+="$(code -X POST "$u/login") "; done
-          echo "6x POST /login -> $codes"; [ "$(awk '{print $6}' <<<"$codes")" = 429 ]
-          h="${{ steps.t.outputs.commsgun_old }}"
-          c="$(code --resolve "$h:443:${{ steps.t.outputs.ip }}" "https://$h/healthz")"
-          echo "old private name from outside -> $c"; [ "$c" = 000 ]
-
-      - name: happybabytracker - public health and login page; old private name not public
-        run: |
-          code() { curl -s --max-time 15 -o /dev/null -w '%{http_code}' "$@" || true; }
-          u="https://${{ steps.t.outputs.happybaby }}"
-          for p in healthz healthz/api login; do c="$(code "$u/$p")"; echo "$p $c"; [ "$c" = 200 ]; done
-          h="${{ steps.t.outputs.happybaby_old }}"
-          c="$(code --resolve "$h:443:${{ steps.t.outputs.ip }}" "https://$h/healthz")"
-          echo "old private name from outside -> $c"; [ "$c" = 000 ]
+      - uses: ./platform/.github/actions/setup
+      - name: Every public site, tenant probe and exact-path rate limit of the instance; an unknown public name is 404
+        run: python3 scripts/verify-external.py --ip "${{ steps.t.outputs.ip }}"
 
   tailnet:
     runs-on: ubuntu-24.04

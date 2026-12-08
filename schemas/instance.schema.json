@@ -32,6 +32,7 @@
     "do_size",
     "do_tag",
     "domain",
+    "edge_derp_region_name",
     "edge_monitors",
     "edge_root",
     "edge_sites",
@@ -156,6 +157,10 @@
     },
     "edge_root": {
       "type": "string"
+    },
+    "edge_derp_region_name": {
+      "type": "string",
+      "minLength": 1
     },
     "edge_sites": {
       "type": "array"

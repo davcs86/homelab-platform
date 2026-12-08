@@ -19,15 +19,6 @@
         _node: "verify-ci-{{ 99999 | random(seed=inventory_hostname ~ lookup('ansible.builtin.pipe', 'date +%s%N')) }}"
         _edge_ipv4: "{{ _edge_ip.stdout | trim }}"
 
-    # SSO P5: the dashboard left *.private; from a tailnet source Caddy must answer the zone's catch-all, not the UI.
-    - name: The old commsgun private name answers 404 on the tailnet  # noqa: command-instead-of-module
-      ansible.builtin.command: >-
-        curl -s -o /dev/null -w '%{http_code}' --max-time 10 --interface {{ _edge_ipv4 }}
-        --resolve commsgun.{{ private_zone }}:443:{{ _edge_ipv4 }} https://commsgun.{{ private_zone }}/login
-      register: _old_commsgun
-      changed_when: false
-      failed_when: _old_commsgun.stdout != '404'
-
     - name: Join, check, go offline, check removal
       block:
         - name: Mint single-use ephemeral tag:ci key (10 minutes)

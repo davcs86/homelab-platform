@@ -306,9 +306,9 @@ The design is `instance/docs/superpowers/specs/2026-11-23-authelia-sso-respec.md
    (plain and `_pbkdf2`), which **init-secrets** `fill_missing` creates ([Edge tenants](#edge-tenants), step 5). Any other
    app: an `authelia_oidc_clients` entry in `instance/inventory/group_vars/all/main.yml`, `kind: web` (`redirect_uri` and
    `key`, the SOPS key of its pbkdf2 hash) or `kind: mcp` (`audience` and `scopes`), with its `group`, which goes in
-   `sso_groups` (each group but `sso_people` is an authorization policy of that name); a web client's key also goes in
-   `CORE_OIDC_CLIENT_KEYS` in `scripts/core_secret_keys.py`, and **init-secrets** `fill_missing` on the branch creates the
-   pair; `scripts/check-instance.sh` fails until the two agree.
+   `sso_groups` (each group but `sso_people` is an authorization policy of that name); a web client's `key` ends in
+   `_pbkdf2`, and **init-secrets** `fill_missing` on the branch creates the pair (the plain secret is the key without
+   `_pbkdf2`).
 3. **Edge.** A `*.public` name. A tenant service sets `needs_sso_issuer: true` (`auth.public.<domain>` at `host-gateway`)
    and its route `strip_sso_cookie: true` (drops `authelia_session` before the app; the `edge_sites` upstreams do it
    already, and a hand-written handle copies their `header_up Cookie` line). Caddy login limits on its local-login POST

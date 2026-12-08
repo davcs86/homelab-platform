@@ -4,6 +4,7 @@
 domain: example.com
 headscale_hostname: "hs.{{ domain }}"
 magicdns_base_domain: "ts.{{ domain }}"
+edge_derp_region_name: Edge (embedded)
 acme_zone: "acme.{{ domain }}"
 public_zone: "public.{{ domain }}"
 private_zone: "private.{{ domain }}"

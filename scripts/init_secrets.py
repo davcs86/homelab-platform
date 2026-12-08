@@ -28,8 +28,8 @@ import yaml
 
 import instance
 import tenant_model
-from core_secret_keys import (CORE_HAND_KEYS, CORE_OIDC_CLIENT_KEYS, DB_TLS_KEYS, LDAPS_KEYS, OPERATOR_KEYS,  # noqa: F401
-                              PGBACKREST_DB_KEYS, PGBACKREST_REPO_KEYS, PKI_KEYS)
+from core_secret_keys import (DB_TLS_KEYS, LDAPS_KEYS, OPERATOR_KEYS, PGBACKREST_DB_KEYS, PGBACKREST_REPO_KEYS, PKI_KEYS,  # noqa: F401
+                              inventory_keys)
 
 REQUIRED = ["DESEC_TOKEN", "HC_PING_URL", "ADMIN_CONSOLE_PASSWORD", "NTFY_ADMIN_PASSWORD"]
 
@@ -78,8 +78,6 @@ CORE_GENERATED = {
     "gatus_heartbeat_backup_token": lambda: secrets.token_urlsafe(32),
     "db_role_admin_password": lambda: secrets.token_urlsafe(32),
     "db_role_superadmin_password": lambda: secrets.token_urlsafe(32),
-    "db_role_xstockstrat_production_password": lambda: secrets.token_urlsafe(32),
-    "db_role_xstockstrat_staging_password": lambda: secrets.token_urlsafe(32),
     **{k: lambda: secrets.token_urlsafe(48) for k in (
         "authelia_session_secret", "authelia_storage_encryption_key", "authelia_reset_password_jwt_secret", "authelia_oidc_hmac_secret",
         "authelia_ldap_bind_password", "lldap_jwt_secret", "lldap_key_seed", "lldap_admin_password")},
@@ -91,9 +89,11 @@ def token(length: int) -> str:
     return secrets.token_urlsafe(-(-3 * length // 4))[:length]
 
 
-def key_sets(model: dict, vars: dict) -> dict:
-    """GENERATED, OIDC_CLIENT_KEYS and HAND_KEYS: the core's, the enabled features' and the tenant model's; TENANT_TLS_SETS: base key -> server name."""
-    generated, tls_sets = dict(CORE_GENERATED), {}
+def key_sets(model: dict, vars: dict, hosts: dict) -> dict:
+    """GENERATED, OIDC_CLIENT_KEYS and HAND_KEYS: the core's, the inventory's, the enabled features' and the tenant model's;
+    TENANT_TLS_SETS: base key -> server name. HAND_KEYS are set with `sops set`: never written, not required, dropped by overwrite."""
+    inv, generated, tls_sets = inventory_keys(vars, hosts), dict(CORE_GENERATED), {}
+    generated |= {k: lambda: secrets.token_urlsafe(32) for k in inv["db_workloads"]}
     generated |= {m["key"]: lambda: secrets.token_urlsafe(32) for m in vars["edge_monitors"] if m.get("kind") == "heartbeat"}
     if vars["pgbackrest_repo_enabled"]:  # the one key only the edge's Gatus reads
         generated |= {k: lambda: secrets.token_urlsafe(32) for k in PGBACKREST_REPO_KEYS}
@@ -106,14 +106,15 @@ def key_sets(model: dict, vars: dict) -> dict:
             sys.exit(f"tenant secret {g['key']} is a token without a length; the manifest must state one")
         else:
             generated[g["key"]] = lambda n=g["params"]["length"]: token(n)
-    return {"GENERATED": generated, "OIDC_CLIENT_KEYS": CORE_OIDC_CLIENT_KEYS + model["oidc_pairs"],
-            "HAND_KEYS": CORE_HAND_KEYS + model["owner_secrets"], "TENANT_TLS_SETS": tls_sets}
+    return {"GENERATED": generated, "OIDC_CLIENT_KEYS": inv["authelia_oidc_clients"] + model["oidc_pairs"],
+            "HAND_KEYS": inv["gate_sops_key"] + model["owner_secrets"], "TENANT_TLS_SETS": tls_sets}
 
 
 VARS = tenant_model.load_vars(*instance.edge_vars_files())
+HOSTS = yaml.safe_load(instance.inventory_file().read_text())
 PGBACKREST_REPO = bool(VARS["pgbackrest_repo_enabled"])  # the repository on the edge and the DB host's side of it
 MODEL = tenant_model.build(VARS, instance.instance_dir())
-_KEY_SETS = key_sets(MODEL, VARS)
+_KEY_SETS = key_sets(MODEL, VARS, HOSTS)
 GENERATED, OIDC_CLIENT_KEYS = _KEY_SETS["GENERATED"], _KEY_SETS["OIDC_CLIENT_KEYS"]
 HAND_KEYS, TENANT_TLS_SETS = _KEY_SETS["HAND_KEYS"], _KEY_SETS["TENANT_TLS_SETS"]
 

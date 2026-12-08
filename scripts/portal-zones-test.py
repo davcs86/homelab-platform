@@ -113,6 +113,11 @@ class PortalZones(unittest.TestCase):
         self.assertEqual(dns["nameservers"]["global"], [])
         self.assertIs(dns["override_local_dns"], False)
 
+    def test_the_embedded_derp_region_takes_the_instance_name(self):
+        for name in (V["edge_derp_region_name"], "Other (embedded)"):
+            derp = yaml.safe_load(render("roles/stack/templates/headscale-config.yaml.j2", {**V, "edge_derp_region_name": name}))["derp"]
+            self.assertEqual(derp["server"]["region_name"], name)
+
     def test_nothing_listens_on_a_second_port(self):
         self.assertNotIn("staging_edge_port", V)
         self.assertNotIn("staging_edge_port", (ROOT / "roles/stack/templates/Caddyfile.j2").read_text())

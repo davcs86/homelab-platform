@@ -216,8 +216,17 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
   `init_secrets` creates no `pgbackrest_*` certificate or key; `used_keys` drops them. The `pgbackrest` package stays installed
   on the DB host (its pin is not a switch). With the PKI present and the DB keys absent, fill-missing creates only the DB keys;
   a partial set is refused. `EDGE_EXTRA_VARS` (a path from the repo root, read only by `instance.extra_vars_file`) layers a
-  vars file over the inventory for tests and CI, never for a deploy. `edge_sites` is already data: no switch was added, and the
-  `platform-verify` app checks still name the owner's hosts (left for a later change).
+  vars file over the inventory for tests and CI, never for a deploy. `edge_sites` is already data: no switch was added.
+- **External verify reads its targets from the instance** (stage 3 leftover, 2026-12-08). `scripts/verify-external.py` checks each
+  public `kind: app` site of `edge_sites` for what Caddy promises (POST `/agent` routed, the rest of `/agent` 404, the login limit
+  answers 429), each tenant's public probes as its manifest states them, one request shape per exact-path rate-limit zone, and a
+  404 for an unknown public name. These hold with an app offline, so app health stays Gatus's (`edge_monitors`). The SSO-migration
+  checks of the retired `commsgun`/`happybaby` private names went with it (owner, 2026-12-08).
+- **The owner's database, OIDC and gate key names come from the inventory** (stage 3 leftover, 2026-12-08).
+  `scripts/core_secret_keys.py#inventory_keys` reads each `db_workloads[].password_key` (generated), each core client's `key`
+  (the pair's plain half is the key less `_pbkdf2`, which every key must end in) and each `gate_sops_key` in `hosts.yml` (set
+  by hand). `init_secrets.py` treats them as before and the tenant model reserves them, naming the inventory variable;
+  `site.yml` passes `db_workloads` defaulted to `[]`, since an edge without a database host has none.
 - **The example has no home peers; `examples/instance-home` has them** (stage 3, task 4e). Tests whose subject is a home feature
   carry `tenant_test_vars.home_only` and are skipped on `examples/instance` with their reason; the `platform-home-on` job runs
   them on `examples/instance-home`, where the switches are on. `HOME` is read from `pgbackrest_repo_enabled`, not from a path,
@@ -264,8 +273,10 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
   archives it; the stage 4 strip was not done, owner, 2026-12-08). The platform pin is an input because it names another
   repository; a step refuses anything but owner/name and a full SHA before the checkout, and `check-instance` fails a home
   caller whose platform differs from the one its platform callers pin, so one platform version runs on both sides. Mode
-  `check` runs the play with `--check` and never `--diff`, which would print rendered secrets; no home task sets `check_mode`
-  (`scripts/home-callers-test.py`). `instance-check.yml` and `playbooks/group_vars` still come from the home tree: stage 6 moves them.
+  `check` runs the play with `--check` and never `--diff`, which would print rendered secrets. Check mode skips every command, so
+  the probes later tasks read (`tailscale ip`, `pgbackrest info`, the `psql` reads, `docker compose version`) set
+  `check_mode: false`; first run, 2026-12-08, failed on an empty `pgbackrest info` and rendered a blank tailnet address.
+  `scripts/home-callers-test.py` allows `check_mode` only on that reviewed list, each probe's command pinned word for word. `instance-check.yml` and `playbooks/group_vars` still come from the home tree: stage 6 moves them.
 - **The export holds what the platform's tests can run on alone** (stage 4, task 3, part 2). It also leaves behind the suites bound
   to the owner's repo (`callers-test.py`, `workflow-equivalence-test.py`, `owner-instance-test.py`), `examples/instance-home` and the
   example's `home.sops.yaml`. A test that needs the owner's `instance/`, `roles/db_host` or the home example skips or narrows when
