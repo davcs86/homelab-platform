@@ -295,10 +295,12 @@
   failed_when: false
   check_mode: false
 
+# staging_tailnet_host exists only with the home peers; without it there is no staging VM to deny.
 - name: Tailnet addresses of the staging VM
   ansible.builtin.set_fact:
     staging_vm_ips: >-
-      {{ (_hs_nodes_caddy.stdout if _hs_nodes_caddy.rc == 0 and _hs_nodes_caddy.stdout | length > 0 else '[]') | from_json
+      {{ [] if staging_tailnet_host is not defined else
+         (_hs_nodes_caddy.stdout if _hs_nodes_caddy.rc == 0 and _hs_nodes_caddy.stdout | length > 0 else '[]') | from_json
          | selectattr('given_name', 'equalto', staging_tailnet_host.split('.')[0])
          | map(attribute='ip_addresses') | first | default([]) }}
 
@@ -307,7 +309,7 @@
     msg: >-
       {{ staging_tailnet_host.split('.')[0] }} is not a registered tailnet node (or headscale is not up yet):
       the edge has no staging-VM deny rule until it joins and deploy runs again
-  when: staging_vm_ips | length == 0
+  when: staging_tailnet_host is defined and staging_vm_ips | length == 0
 
 - name: Caddyfile
   ansible.builtin.template:
@@ -633,7 +635,9 @@
   when: ansible_check_mode
   changed_when: true
 
+# public_names: needs DNS and a CA for the public names; the core-start test (scripts/tenant-stack-test.py) skips it.
 - name: Publicly trusted certificates for every site, with ACME diagnostics on failure
+  tags: [public_names]
   vars:
     # One SNI per certificate Caddy manages; the wildcards (*.{{ public_zone }}, *.{{ private_zone }}) through one name each.
     _cert_check: >-
@@ -728,6 +732,7 @@
                  + _egress.stdout_lines + _caddy_acme_log.stdout_lines }}"
 
 - name: The portal answers on its public name  # noqa: command-instead-of-module
+  tags: [public_names]
   ansible.builtin.command: >-
     curl -fsS --max-time 10 --retry 6 --retry-delay 5 --retry-all-errors
     --resolve {{ authelia_public_hostname }}:443:127.0.0.1 https://{{ authelia_public_hostname }}/api/health
@@ -735,6 +740,7 @@
   check_mode: false
 
 - name: The portal's discovery names its public issuer exactly  # noqa: command-instead-of-module
+  tags: [public_names]
   ansible.builtin.command: >-
     curl -fsS --max-time 10 --retry 6 --retry-delay 5 --retry-all-errors
     --resolve {{ authelia_public_hostname }}:443:127.0.0.1 https://{{ authelia_public_hostname }}/.well-known/openid-configuration
@@ -744,5 +750,6 @@
   failed_when: _authelia_discovery.rc != 0 or (_authelia_discovery.stdout | from_json).issuer != 'https://' ~ authelia_public_hostname
 
 - name: Show health
+  tags: [public_names]
   ansible.builtin.debug:
     msg: "{{ _hs_health.stdout }}"
