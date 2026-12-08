@@ -277,6 +277,15 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
   the probes later tasks read (`tailscale ip`, `pgbackrest info`, the `psql` reads, `docker compose version`) set
   `check_mode: false`; first run, 2026-12-08, failed on an empty `pgbackrest info` and rendered a blank tailnet address.
   `scripts/home-callers-test.py` allows `check_mode` only on that reviewed list, each probe's command pinned word for word. `instance-check.yml` and `playbooks/group_vars` still come from the home tree: stage 6 moves them.
+- **A platform release reaches an instance through `bump-platform`, not Dependabot** (stage 4, task 8). Dependabot rewrites
+  `uses: …@<sha>` but not the home callers' `platform_ref` input, and `check-instance` fails callers on two platform commits,
+  so its PRs could never pass; the config repositories' Dependabot ignores the platform. `scripts/bump_platform.py` rewrites
+  every line in memory and writes only if `check_instance.caller_pins` then finds one commit. The token can push workflow
+  files, so it sits in the `platform-bump` environment, which only `main` may use; schedule, 14-day cooldown and token are
+  the owner's choices (2026-12-08).
+- **The cutover froze this repository by removal and left the strip to stage 6** (stage 4, task 7). #241 removed the
+  platform callers instead of disabling the workflows, so nothing here can deploy the edge; its `workflow_call`
+  workflows stay as the platform's source. Step 8 (strip) waits for stage 6 (owner, 2026-12-08). The record is the private repo's `docs/cutover-2026.md`.
 - **The export holds what the platform's tests can run on alone** (stage 4, task 3, part 2). It also leaves behind the suites bound
   to the owner's repo (`callers-test.py`, `workflow-equivalence-test.py`, `owner-instance-test.py`), `examples/instance-home` and the
   example's `home.sops.yaml`. A test that needs the owner's `instance/`, `roles/db_host` or the home example skips or narrows when

@@ -439,7 +439,7 @@ class Workflow(unittest.TestCase):
             self.assertEqual(s.get("shell"), "bash", s["run"])
 
     def test_no_per_tenant_bump_workflow_remains(self):
-        self.assertEqual(sorted(p.name for p in WF.parent.glob("*bump*")), ["platform-bump-tenants.yml"])
+        self.assertEqual(sorted(p.name for p in WF.parent.glob("*bump*")), ["platform-bump-platform.yml", "platform-bump-tenants.yml"])
 
 
 def run_matrix_step(tenant="", digests=""):
