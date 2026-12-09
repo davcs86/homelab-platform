@@ -62,7 +62,7 @@ class CallSites(unittest.TestCase):
         r = subprocess.run(["ansible-playbook", str(probe), "-e", f"@{co.root / 'extra.json'}"], cwd=co.root, env=co.env(),
                            capture_output=True, text=True, check=False)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        return r.stdout
+        return r.stdout + r.stderr
 
     def key_output(self, key):
         return {"stdout": json.dumps({"key": key, "expiration": {"seconds": EXPIRY}})}
@@ -119,17 +119,37 @@ class CallSites(unittest.TestCase):
             self.assertNotEqual(r.returncode, 0)
             self.assertIn("holds no platform.sops.yaml", r.stdout + r.stderr)
 
+    def test_the_edge_loads_every_nodes_heartbeat_file(self):
+        names = ("Load secrets", "The nodes' secrets directory", "The nodes' heartbeat files", "Load the nodes' heartbeat tokens", "Add them to the core's secrets")
+        load = [task("playbooks/site.yml", n) for n in names]
+        for co in self.checkouts():
+            co.write("platform.sops.yaml", {"platform_value": "p-TEST"})
+            out = self.play(co, [*load, {"name": "Core only", "ansible.builtin.assert": {"that": "edge_secrets == {'platform_value': 'p-TEST'}"}}], {})
+            self.assertNotIn(f"{co.secrets('nodes')}' path", out)  # today's instances hold no nodes/: no warning
+            for site in ("a", "b"):
+                co.secrets(f"nodes/{site}").mkdir(parents=True)
+                co.write(f"nodes/{site}/heartbeat.sops.yaml", {f"hb_{site}": f"{site}-TEST"})
+            co.write("nodes/a/ci-authkey.sops.yaml", {"tailscale_ci_authkey": "k-TEST"})  # a node's own: never the edge's
+            want = {"platform_value": "p-TEST", "hb_a": "a-TEST", "hb_b": "b-TEST"}
+            self.play(co, [*load, {"name": "Merged", "ansible.builtin.assert": {"that": f"edge_secrets == {want!r}"}}], {})
+
     def test_runner_tailnet_decrypts_the_instance_key(self):
         for co in self.checkouts():
             co.write("deploy-authkey.sops.yaml", {"tailscale_deploy_authkey": "tskey-deploy-RUNNER"})
             co.write("ci-authkey.sops.yaml", {"tailscale_ci_authkey": "tskey-ci-RUNNER"})
+            node_key = co.secrets("nodes/x/ci-authkey.sops.yaml")  # as mint-key writes a node's CI key
+            node_key.parent.mkdir(parents=True)
+            co.write("nodes/x/ci-authkey.sops.yaml", {"tailscale_ci_authkey": "tskey-node-RUNNER"})
             bin_dir, log, out = co.root / "fakebin", co.root / "sudo.log", co.root / "github_output"
             bin_dir.mkdir()
             (bin_dir / "sudo").write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$FAKE_SUDO_LOG"\n'
                                           'case "$*" in "tailscale ip -4 "*) echo 100.64.0.9 ;; esac\n')
             (bin_dir / "sudo").chmod(0o755)
             domain = yaml.safe_load((instance.vars_dir(co.inst) / "main.yml").read_text())["domain"]
-            for args, key in ((["up"], "tskey-deploy-RUNNER"), (["up", "ci"], "tskey-ci-RUNNER")):
+            node = ["up", "key", str(node_key.relative_to(co.inst)), "tailscale_ci_authkey", "x"]
+            for args, key, name, peer in ((["up"], "tskey-deploy-RUNNER", "deploy", "edge"), (["up", "ci"], "tskey-ci-RUNNER", "ci", "db"),
+                                          (node, "tskey-node-RUNNER", "key", "x")):
+                out.unlink(missing_ok=True)
                 log.unlink(missing_ok=True)
                 env = co.env(PATH=f"{bin_dir}:{caller_path()}", FAKE_SUDO_LOG=str(log), GITHUB_OUTPUT=str(out),
                              RUNNER_TEMP=str(co.root), GITHUB_RUN_ID="1", GITHUB_RUN_ATTEMPT="1")
@@ -137,6 +157,8 @@ class CallSites(unittest.TestCase):
                 self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
                 up = next(ln for ln in log.read_text().splitlines() if ln.startswith("tailscale up "))
                 self.assertIn(f"--login-server https://hs.{domain} --auth-key {key} ", up)
+                self.assertIn(f"--hostname gha-{name}-1-1 ", up)
+                self.assertIn(f"{peer}_ip=100.64.0.9", out.read_text())
 
 
 

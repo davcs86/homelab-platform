@@ -1,0 +1,8 @@
+[Unit]
+Description=Warn before a tag:ci-* pre-auth key expires
+After=docker.service
+OnFailure=edge-notify@%n.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/headscale-key-expiry

@@ -153,7 +153,15 @@
       "type": "string"
     },
     "edge_monitors": {
-      "type": "array"
+      "type": "array",
+      "items": {
+        "properties": {
+          "site": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9-]*$"
+          }
+        }
+      }
     },
     "edge_root": {
       "type": "string"
@@ -226,6 +234,9 @@
       "type": "object"
     },
     "reboot_schedule": {
+      "type": "string"
+    },
+    "sops_owner_recipient": {
       "type": "string"
     },
     "ssh_public_allow_cidrs": {

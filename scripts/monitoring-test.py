@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 """Renders roles/monitoring's dead-man script and playbooks/diag-boot.yml's evidence script for the core project and
-each tenant project, and runs the dead-man against a fake docker and curl."""
+each tenant project, and runs the dead-man against a fake docker and curl; runs the stack role's key-expiry check against a
+stub key list."""
+import json
 import shutil
 import stat
 import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -90,7 +93,8 @@ class Rendered(unittest.TestCase):
         if not shutil.which("shellcheck"):
             self.skipTest("shellcheck not installed")
         with tempfile.TemporaryDirectory() as d:
-            for name, text in (("deadman", deadman(FV, "/opt/edge")), ("diag", DiagBoot.render(FV))):
+            expiry = J.from_string((ROOT / "roles/stack/templates/headscale-key-expiry.sh.j2").read_text()).render(edge_root="/opt/edge")
+            for name, text in (("deadman", deadman(FV, "/opt/edge")), ("diag", DiagBoot.render(FV)), ("expiry", expiry)):
                 p = Path(d) / name
                 p.write_text("#!/usr/bin/env bash\n" + text if name == "diag" else text)
                 r = subprocess.run(["shellcheck", "-s", "bash", "-S", "warning", str(p)], capture_output=True, text=True, env=child_env())
@@ -191,6 +195,79 @@ class Behaviour(unittest.TestCase):
                          (1, "not running: ok-mcp (docker compose failed); unhealthy: none", False))
         self.assertEqual(self.run_deadman(FV, services, ps_failing=("ok",)),
                          (1, "not running: ok (docker ps failed); unhealthy: none", False))
+
+
+class KeyExpiry(unittest.TestCase):
+    """roles/stack's daily check: one ntfy message per tag:ci-* tag whose newest reusable key expires within 14 days."""
+
+    def setUp(self):
+        self.d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.d)
+        (self.d / "bin").mkdir()
+        (self.d / "bin/docker").write_text('#!/bin/bash\n[ "$*" = "compose -f /opt/edge/compose.yml exec -T headscale '
+                                            'headscale preauthkeys list -o json" ] || exit 9\ncat "$STATE/keys.json"\n')
+        (self.d / "notify").write_text('#!/bin/bash\nprintf "%s|%s\\n" "$1" "$2" >> "$STATE/sent"\n')
+        for f in (self.d / "bin/docker", self.d / "notify"):
+            f.chmod(stat.S_IRWXU)
+        text = (ROOT / "roles/stack/templates/headscale-key-expiry.sh.j2").read_text()
+        self.script = self.d / "headscale-key-expiry"
+        self.script.write_text(J.from_string(text).render(edge_root="/opt/edge").replace("/usr/local/sbin/edge-notify", str(self.d / "notify")))
+
+    def run_with(self, keys):
+        (self.d / "keys.json").write_text(json.dumps(keys))
+        (self.d / "sent").unlink(missing_ok=True)
+        r = subprocess.run(["bash", str(self.script)], capture_output=True, text=True,
+                           env=child_env({"PATH": f"{self.d / 'bin'}:{caller_path()}", "STATE": str(self.d)}))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(r.stdout, "")
+        return (self.d / "sent").read_text().splitlines() if (self.d / "sent").exists() else []
+
+    @staticmethod
+    def key(tag, days, reusable=True, id_=1):
+        k = {"id": str(id_), "key": "tskey-STUB", "ephemeral": True, "acl_tags": [tag],
+             "expiration": {"seconds": int(time.time() + days * 86400)}}
+        return {**k, "reusable": True} if reusable else k
+
+    def test_key_expiry_script(self):
+        sent = self.run_with([self.key("tag:ci-a", 13)])
+        self.assertEqual(len(sent), 1, sent)
+        self.assertIn("tag:ci-a", sent[0])
+        self.assertIn(time.strftime("%Y-%m-%d", time.gmtime(time.time() + 13 * 86400)), sent[0])
+        self.assertNotIn("tskey", sent[0])
+        self.assertEqual(self.run_with([self.key("tag:ci-a", 15)]), [])
+        self.assertEqual(self.run_with([self.key("tag:deploy", 13), self.key("tag:ci", 13)]), [])  # not a tag:ci-* tag
+        self.assertEqual(self.run_with([self.key("tag:ci-a", -1)]), [])  # expired
+        self.assertEqual(self.run_with([self.key("tag:ci-a", 13, id_=1), self.key("tag:ci-a", 89, id_=2)]), [])  # rotated
+        self.assertEqual(self.run_with([self.key("tag:ci-a", 13, reusable=False)]), [])
+        self.assertEqual(self.run_with([]), [])
+        self.assertEqual(self.run_with(None), [])  # headscale prints null when it holds no key
+        sent = self.run_with([self.key("tag:ci-a", 3), self.key("tag:ci-b", 10, id_=2), self.key("tag:ci-c", 30, id_=3)])
+        self.assertEqual([("tag:ci-a" in m, "tag:ci-b" in m) for m in sent], [(True, False), (False, True)])
+
+    def test_the_units_run_it_daily_and_alert_when_it_fails(self):
+        units = {n: (ROOT / f"roles/stack/templates/headscale-key-expiry.{n}.j2").read_text() for n in ("service", "timer")}
+        self.assertIn("ExecStart=/usr/local/sbin/headscale-key-expiry", units["service"])
+        self.assertIn("OnFailure=edge-notify@%n.service", units["service"])
+        self.assertIn("OnCalendar=daily", units["timer"])
+
+    def test_a_plan_on_a_host_without_the_units_passes(self):
+        """The role's tasks verbatim under --check, where the units were never written and systemctl knows none of them."""
+        names = ("Headscale key expiry check and its daily timer", "Enable the key expiry timer",
+                 "Restart the key expiry timer when its unit changed")
+        tasks = yaml.safe_load((ROOT / "roles/stack/tasks/main.yml").read_text())
+        shutil.copytree(ROOT / "roles/stack/templates", self.d / "templates")
+        (self.d / "bin/systemctl").write_text('#!/bin/sh\n'
+                                             'case "$1" in show) echo LoadState=not-found; echo ActiveState=inactive ;; *) exit 1 ;; esac\n')
+        (self.d / "bin/systemctl").chmod(stat.S_IRWXU)
+        play = [{"name": "Plan", "hosts": "localhost", "gather_facts": False,
+                 "tasks": [next(t for t in tasks if t.get("name") == n) for n in names]}]
+        (self.d / "play.yml").write_text(yaml.safe_dump(play, sort_keys=False))
+        (self.d / "vars.json").write_text(json.dumps({"edge_root": "/opt/edge", "ansible_python_interpreter": shutil.which("python3")}))
+        r = subprocess.run(["ansible-playbook", "-i", "localhost,", "-c", "local", "--check", str(self.d / "play.yml"),
+                            "-e", f"@{self.d / 'vars.json'}"], capture_output=True, text=True, timeout=300, cwd=self.d,
+                           env=child_env({"PATH": f"{self.d / 'bin'}:{caller_path()}", "ANSIBLE_NOCOLOR": "1",
+                                          "ANSIBLE_LOCALHOST_WARNING": "false"}))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
 
 if __name__ == "__main__":

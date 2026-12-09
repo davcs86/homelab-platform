@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """schemas/instance.schema.json on the example and on copies of it: a missing value or one of the wrong type is named by key, a
-value is never printed."""
+value is never printed. check_instance.py's node rules on the example with scripts/tests/fixtures/node laid over it."""
 import json
 import shutil
 import subprocess
@@ -22,6 +22,8 @@ isolate()  # in-process production code starts its children under the allow-list
 tenant_test_vars.require_example()
 
 SCHEMA = json.loads((ROOT / "schemas/instance.schema.json").read_text())
+NODE_FIXTURE = ROOT / "scripts/tests/fixtures/node"  # one node, "example": its SOPS rules, heartbeat file, tags, owner key
+OWNER, NODE, PRODUCTION, OTHER = "fixture-owner", "fixture-node-example", "fixture-production", "fixture-other"
 
 
 class InstanceSchema(unittest.TestCase):
@@ -62,6 +64,109 @@ class InstanceSchema(unittest.TestCase):
         self.assertEqual(rc, 1, out)
         self.assertIn("gatus_port: wrong type", out)
         self.assertNotIn("NOT-A-PORT-CANARY", out)
+
+    def test_a_heartbeat_site_names_one_directory(self):
+        beat = {"name": "n-heartbeat", "group": "home", "kind": "heartbeat", "key": "gatus_heartbeat_n_token", "env": "HEARTBEAT_N_TOKEN",
+                "interval": "3m"}
+        self.edit(lambda d: d.update(edge_monitors=[{**beat, "site": "pve-1"}]))
+        self.assertEqual(self.check()[0], 0, self.check()[1])
+        self.edit(lambda d: d.update(edge_monitors=[{**beat, "site": "../CANARY"}]))
+        rc, out = self.check()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("edge_monitors.0.site", out)
+        self.assertNotIn("CANARY", out)
+
+
+class NodeRules(unittest.TestCase):
+    def setUp(self):
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp)
+        self.inst = tmp / "instance"
+        shutil.copytree(tenant_test_vars.EXAMPLE, self.inst)
+        self.example = tmp / "example"
+        shutil.copytree(tenant_test_vars.EXAMPLE, self.example)
+        shutil.copytree(NODE_FIXTURE, self.inst, dirs_exist_ok=True)
+        self.heartbeat = instance.secrets_dir(self.inst) / "nodes/example/heartbeat.sops.yaml"
+
+    def check(self, inst=None):
+        r = subprocess.run([sys.executable, str(ROOT / "scripts/check_instance.py"), "nodes"], capture_output=True, text=True,
+                           env=child_env({"PLATFORM_INSTANCE_DIR": str(inst or self.inst)}), timeout=120, cwd=ROOT)
+        return r.returncode, r.stdout + r.stderr
+
+    def rules(self, edit):
+        doc = yaml.safe_load(instance.sops_config(self.inst).read_text())
+        edit(doc["creation_rules"])
+        instance.sops_config(self.inst).write_text(yaml.safe_dump(doc, sort_keys=False))
+
+    def recipients(self, path, keys):
+        doc = yaml.safe_load((path if path.exists() else self.heartbeat).read_text())
+        doc["sops"]["age"] = [{"recipient": k, "enc": "stand-in"} for k in keys]
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(yaml.safe_dump(doc, sort_keys=False))
+
+    def test_node_rule_recipients(self):
+        self.assertEqual(self.check(), (0, self.check()[1]))
+        self.rules(lambda r: r[1].update(age=f"{OWNER},{NODE},{PRODUCTION}"))
+        rc, out = self.check()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("secrets/nodes/example/", out)
+        self.assertIn(instance.sops_config(Path()).name, out)
+        self.setUp()
+        self.rules(lambda r: r[0].update(age=f"{OWNER},{NODE}"))  # the heartbeat file without production
+        rc, out = self.check()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("secrets/nodes/example/heartbeat.sops.yaml", out)
+        self.setUp()
+        self.rules(lambda r: r[2].update(age=f"{OWNER},{PRODUCTION},{NODE}"))  # the node key in the default rule
+        rc, out = self.check()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("the default rule", out)
+
+    def test_node_file_recipients(self):
+        joined = instance.secrets_dir(self.inst) / "nodes/example/join/guest.sops.yaml"
+        self.recipients(joined, [OWNER, NODE])  # as mint-key writes a join key
+        self.assertEqual(self.check()[0], 0, self.check()[1])
+        self.recipients(joined, [OWNER, NODE, PRODUCTION])
+        rc, out = self.check()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("secrets/nodes/example/join/guest.sops.yaml", out)
+        self.setUp()
+        self.recipients(self.heartbeat, [OWNER, NODE, PRODUCTION, OTHER])
+        rc, out = self.check()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("secrets/nodes/example/heartbeat.sops.yaml", out)
+        self.setUp()
+        self.heartbeat.write_text("gatus_heartbeat_example_token: plaintext\n")
+        rc, out = self.check()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("secrets/nodes/example/heartbeat.sops.yaml", out)
+        self.assertNotIn("plaintext", out)
+
+    def test_a_rule_of_its_own_for_a_node_file_must_be_the_nodes(self):
+        own = {"path_regex": str(instance.secrets_dir(Path()) / "nodes/example/join/.*")}
+        for keys, rc in (([OWNER, NODE], 0), ([OWNER, NODE, PRODUCTION], 1)):
+            self.setUp()
+            self.rules(lambda r: r.insert(1, {**own, "age": ",".join(keys)}))
+            self.recipients(instance.secrets_dir(self.inst) / "nodes/example/join/guest.sops.yaml", keys)  # as sops writes it
+            got, out = self.check()
+            self.assertEqual(got, rc, out)
+        self.assertIn("secrets/nodes/example/join/guest.sops.yaml", out)
+
+    def test_owner_recipient_only_with_node_rules(self):
+        self.assertEqual(self.check(self.example)[0], 0, self.check(self.example)[1])
+        (instance.vars_dir(self.inst) / "node.yml").unlink()
+        rc, out = self.check()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("sops_owner_recipient", out)
+        shutil.copy(instance.vars_dir(NODE_FIXTURE) / "node.yml", instance.vars_dir(self.example))  # allowed, unused
+        self.assertEqual(self.check(self.example)[0], 0)
+
+    def test_node_rule_needs_tags(self):
+        policy = instance.policy_file(self.inst)
+        policy.write_text(policy.read_text().replace('"tag:ci-example": ["group:admins"],', ""))
+        rc, out = self.check()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("tag:ci-example", out)
 
 
 if __name__ == "__main__":

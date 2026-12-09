@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
 """Fails when the roles read a key that the instance's committed SOPS files do not hold (the cause of deploy #11)."""
+import json
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -13,7 +16,7 @@ import instance  # noqa: E402
 import tenant_test_vars  # noqa: E402
 import core_secret_keys  # noqa: E402
 import secret_keys  # noqa: E402
-from child_env import isolate  # noqa: E402
+from child_env import caller_path, child_env, isolate  # noqa: E402
 
 isolate()  # in-process production code starts its children under the allow-list
 
@@ -195,6 +198,84 @@ class Repository(unittest.TestCase):
         """The failure this check exists for: a file from before a key was added."""
         old = tree({"platform.sops.yaml": "".join(f"{k}: ENC[x]\n" for k in sorted(secret_keys.file_keys() - {"gatus_heartbeat_backup_token"})) + "sops: {}\n"})
         self.assertIn("gatus_heartbeat_backup_token", secret_keys.used_keys() - secret_keys.file_keys(old / "platform.sops.yaml"))
+
+
+# Stands in for sops in the role's load_vars: prints a test file without its sops stanza (no key needed in the lint job).
+FAKE_SOPS = f"""#!{sys.executable}
+import sys, yaml
+if "--version" in sys.argv:
+    print("sops 3.13.3")
+    sys.exit(0)
+doc = yaml.safe_load(open(sys.argv[-1]))
+doc.pop("sops", None)
+print(yaml.safe_dump(doc))
+"""
+
+
+class SecretsLoad(unittest.TestCase):
+    """roles/secrets_load as a play includes it: the core's files by default, or exactly the files secrets_load_files names."""
+
+    def setUp(self):
+        self.d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.d)
+        self.secrets = self.d / "secrets"
+        (self.d / "bin").mkdir()
+        (self.d / "bin/sops").write_text(FAKE_SOPS)
+        (self.d / "bin/sops").chmod(0o755)
+
+    def put(self, files):
+        shutil.rmtree(self.secrets, ignore_errors=True)
+        for rel, doc in files.items():
+            (self.secrets / rel).parent.mkdir(parents=True, exist_ok=True)
+            (self.secrets / rel).write_text(yaml.safe_dump({**doc, "sops": {"age": []}}))
+
+    def load(self, files=None):
+        out = self.d / "loaded.json"
+        out.unlink(missing_ok=True)
+        play = [{"name": "Load", "hosts": "localhost", "gather_facts": False, "tasks": [
+            {"name": "Load secrets", "ansible.builtin.include_role": {"name": "secrets_load"}},
+            {"name": "Record", "ansible.builtin.copy": {"dest": str(out), "mode": "0600",
+             "content": "{{ {'edge': edge_secrets, 'tenants': tenant_secrets | default(None)} | to_json }}"}}]}]
+        (self.d / "play.yml").write_text(yaml.safe_dump(play, sort_keys=False))
+        extra = {"instance_secrets_dir": str(self.secrets), "ansible_python_interpreter": sys.executable,
+                 **({} if files is None else {"secrets_load_files": files})}
+        (self.d / "vars.json").write_text(json.dumps(extra))
+        r = subprocess.run(["ansible-playbook", "-i", "localhost,", "-c", "local", str(self.d / "play.yml"), "-e", f"@{self.d / 'vars.json'}"],
+                           capture_output=True, text=True, cwd=secret_keys.ROOT, timeout=300, env=child_env({
+                               "PATH": f"{self.d / 'bin'}:{caller_path()}", "ANSIBLE_CONFIG": str(secret_keys.ROOT / "ansible.cfg"),
+                               "ANSIBLE_ROLES_PATH": str(secret_keys.ROOT / "roles"),
+                               "ANSIBLE_COLLECTIONS_PATH": str(secret_keys.ROOT / "collections"),
+                               "ANSIBLE_NOCOLOR": "1", "ANSIBLE_LOCALHOST_WARNING": "false"}))
+        return r.returncode, r.stdout + r.stderr, (json.loads(out.read_text()) if out.exists() else None)
+
+    def test_the_core_files_include_each_nodes_heartbeat_file_as_the_edge_loads_it(self):
+        self.put({"platform.sops.yaml": {}, "nodes/x/heartbeat.sops.yaml": {}, "nodes/x/ci-authkey.sops.yaml": {}})
+        self.assertEqual([str(f.relative_to(self.secrets)) for f in instance.secret_files(self.d)],
+                         ["platform.sops.yaml", "nodes/x/heartbeat.sops.yaml"])
+
+    def test_secrets_load_files_list(self):
+        core = {"platform.sops.yaml": {"p": "p-TEST", "both": "platform"}, "home.sops.yaml": {"h": "h-TEST", "both": "home"},
+                "tenants/ok.sops.yaml": {"t": "t-TEST"}}
+        node = {"nodes/x/heartbeat.sops.yaml": {"hb": "hb-TEST"}, "nodes/x/join/g.sops.yaml": {"j": "j-TEST"}}
+        self.put({**core, **node})
+        rc, out, got = self.load()
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(got, {"edge": {"p": "p-TEST", "h": "h-TEST", "both": "home"}, "tenants": {"ok": {"t": "t-TEST"}}})
+        rc, out, got = self.load(list(node))
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(got, {"edge": {"hb": "hb-TEST", "j": "j-TEST"}, "tenants": None})  # no tenant's file, no platform assert
+        rc, out, got = self.load(["nodes/x/heartbeat.sops.yaml", "nodes/y/heartbeat.sops.yaml"])
+        self.assertNotEqual(rc, 0)
+        self.assertIn("holds no nodes/y/heartbeat.sops.yaml", out)
+        self.assertNotIn("hb-TEST", out)
+        self.put({"home.sops.yaml": core["home.sops.yaml"]})  # the default still requires the platform's file
+        rc, out, got = self.load()
+        self.assertNotEqual(rc, 0)
+        self.assertIn("holds no platform.sops.yaml", out)
+        self.put({"platform.sops.yaml": core["platform.sops.yaml"]})  # and still takes it alone
+        rc, out, got = self.load()
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(got["edge"], core["platform.sops.yaml"])
 
 
 if __name__ == "__main__":

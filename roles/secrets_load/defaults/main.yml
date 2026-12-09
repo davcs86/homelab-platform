@@ -1,0 +1,3 @@
+---
+# Relative to the instance's secrets directory. Any other list loads exactly those files, each required, and no tenant's.
+secrets_load_files: [platform.sops.yaml, home.sops.yaml]
