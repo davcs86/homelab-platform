@@ -1,0 +1,402 @@
+#!/usr/bin/env python3
+"""Checks the workflows as callers and called: thin callers that pin one platform commit, called workflows that check out
+the caller's tree and the platform's, the confirmation that precedes any secret, and where the composite actions look."""
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+import yaml
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "scripts"))
+import instance  # noqa: E402
+import tenant_test_vars  # noqa: E402
+from child_env import child_env, isolate  # noqa: E402
+
+isolate()  # in-process production code starts its children under the allow-list
+
+tenant_test_vars.require_example()
+
+ACTIONS = ROOT / ".github/actions"
+WF = ROOT / ".github/workflows"
+OWN = {"ci.yml", "release.yml"}  # the platform's own workflows: neither a caller nor called
+CALLED = sorted(p.name for p in WF.glob("platform-*.yml"))
+HOME_CALLED = sorted(p.name for p in WF.glob("home-*.yml"))  # the home side's, checked by scripts/home-callers-test.py
+CALLERS = sorted(p.name for p in WF.glob("*.yml") if p.name not in OWN and p.name not in CALLED + HOME_CALLED)
+CHECKOUT = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
+PLATFORM = {"repository": "${{ job.workflow_repository || github.repository }}", "ref": "${{ job.workflow_sha || 'unresolved-platform-commit' }}",
+            "path": "platform", "persist-credentials": False}
+CONFIRM = "The confirmation is the edge host's name"
+SHA_A, SHA_B = "a" * 40, "b" * 40
+MODES = ("tailnet", "plan", "provision", "bootstrap")
+MODE_WORDS = "tailnet, plan, provision or bootstrap"
+PLAN = "Plan - site.yml in check mode; the report names tasks, never values"
+PLAN_GUARD = "A plan leaves the platform's tree and the instance unchanged"
+
+
+def workflow(name):
+    return yaml.safe_load((WF / name).read_text())
+
+
+def reads_a_secret(name):
+    """Whether the caller must pass its secrets: secrets.GITHUB_TOKEN is the workflow token, there without being passed."""
+    return re.search(r"\bsecrets(\[|\.(?!GITHUB_TOKEN\b))", (WF / name).read_text()) is not None
+
+
+def caller_text(uses, given=None):
+    return yaml.safe_dump({"name": "x", "on": {"workflow_dispatch": None}, "jobs": {"x": {"uses": uses, "with": given or {}}}})
+
+
+def run_callers(directory):
+    return subprocess.run([sys.executable, str(ROOT / "scripts/check_instance.py"), "callers", str(directory)], cwd=ROOT,
+                          env=child_env({"PLATFORM_INSTANCE_DIR": str(instance.instance_dir())}), capture_output=True, text=True, check=False)
+INSTANCE_STEP = "Instance directory for the later steps (scripts/instance.sh)"
+
+
+def action(name):
+    return yaml.safe_load((ACTIONS / name / "action.yml").read_text())
+
+
+def action_step(name, step):
+    return next(s for s in action(name)["runs"]["steps"] if s.get("name") == step)
+
+
+class Actions(unittest.TestCase):
+    """A workflow that runs for another repository loads these from the platform's checkout, not from the workspace root."""
+
+    def test_neither_action_reads_the_workspace_or_nests_a_local_action(self):
+        for name in ("setup", "instance"):
+            text = (ACTIONS / name / "action.yml").read_text()
+            self.assertNotIn("GITHUB_WORKSPACE", text, name)
+            self.assertNotIn("github.workspace", text, name)
+            for s in action(name)["runs"]["steps"]:
+                self.assertFalse(str(s.get("uses", "")).startswith("./"), (name, s))
+                if "run" in s:
+                    self.assertEqual(s.get("shell"), "bash", (name, s.get("name")))
+                    self.assertNotIn("working-directory", s, (name, s.get("name")))
+
+    def test_the_setup_action_repeats_the_instance_action(self):
+        self.assertEqual(action_step("setup", INSTANCE_STEP), action_step("instance", INSTANCE_STEP))
+        steps = [s.get("name", s.get("run", s.get("uses"))) for s in action("setup")["runs"]["steps"]]
+        install = next(s for s in steps if "pip install" in s)
+        self.assertEqual(install, 'cd "$GITHUB_ACTION_PATH/../../.." && pip install -r requirements.txt && scripts/install-collections.sh')
+        self.assertLess(steps.index(install), steps.index(INSTANCE_STEP))
+
+    def test_pins_are_read_from_the_actions_own_repository(self):
+        for step in ("sops (pinned, checksum-verified)", "tailscale (pinned, checksum-verified)"):
+            run = action_step("setup", step)["run"]
+            self.assertIn('versions="$GITHUB_ACTION_PATH/../../../versions.yml"\n', run)
+            self.assertEqual(run.count("versions.yml"), 1, step)
+
+    def test_the_instance_lines_resolve_from_a_platform_inside_the_callers_checkout(self):
+        """The caller's tree at the root, the platform beneath it in platform/: the instance is the caller's, by either spelling."""
+        script = action_step("instance", INSTANCE_STEP)["run"]
+        with tempfile.TemporaryDirectory() as d:
+            ws = Path(d).resolve() / "ws"
+            for root in (ws, ws / "platform"):
+                (root / "scripts").mkdir(parents=True)
+                (root / ".github/actions/instance").mkdir(parents=True)
+                shutil.copy(ROOT / "scripts/instance.sh", root / "scripts/instance.sh")
+                instance.inventory_dir(root / instance.DEFAULT).mkdir(parents=True)
+            for where, value, want in ((ws / "platform", f"../{instance.DEFAULT}", ws / instance.DEFAULT), (ws / "platform", "../.", ws),
+                                       (ws / "platform", None, ws / "platform" / instance.DEFAULT), (ws, None, ws / instance.DEFAULT)):
+                with self.subTest(where=where.name, value=value):
+                    out = Path(d, "env")
+                    out.write_text("")
+                    env = child_env({"GITHUB_ACTION_PATH": str(where / ".github/actions/instance"), "GITHUB_ENV": str(out)})
+                    if value is not None:
+                        env["PLATFORM_INSTANCE_DIR"] = value
+                    r = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", script], cwd=ws, env=env,
+                                       capture_output=True, text=True, check=False)
+                    self.assertEqual(r.returncode, 0, r.stderr)
+                    self.assertEqual(out.read_text(), f"PLATFORM_INSTANCE_DIR={want}\nANSIBLE_INVENTORY={instance.inventory_file(want)}\n")
+
+
+class Callers(unittest.TestCase):
+    def test_this_repository_runs_no_caller(self):
+        """The owner's callers live in the private config repository only, so a second repository never deploys the same host."""
+        self.assertEqual(CALLERS, [])
+
+    def test_ci_calls_none_of_the_platforms_workflows(self):
+        r = run_callers(WF)
+        self.assertEqual((r.returncode, r.stdout), (3, "no caller workflows in this instance\n"), r.stderr)
+
+    def test_reusable_workflows_run_at_the_commit_their_caller_pins(self):
+        self.assertEqual(CALLED, [f"platform-{n}.yml" for n in ("bump-platform", "bump-tenants", "check-instance", "deploy", "init-secrets", "node-admin", "verify")])
+        for name in CALLED:
+            doc = workflow(name)
+            with self.subTest(called=name):
+                self.assertEqual(set(doc[True]), {"workflow_call"})
+                inputs = doc[True]["workflow_call"]["inputs"]
+                self.assertFalse({"platform_ref", "platform_repository"} & set(inputs))
+                self.assertEqual((inputs["instance_path"]["type"], inputs["instance_path"]["default"]), ("string", "."))
+                self.assertNotIn("secrets", doc[True]["workflow_call"])
+                text = (WF / name).read_text()
+                for banned in ("inputs.platform_ref", "inputs.platform_repository", "github.workflow_sha", "github.workflow_ref", "github.action_ref", "GITHUB_WORKSPACE", "github.workspace"):
+                    self.assertNotIn(banned, text)
+
+    def test_two_trees_are_checked_out(self):
+        """Every job: the caller's tree at the root, the platform at platform/ at the commit the workflow file is at, run steps starting there."""
+        for name in CALLED:
+            for job_name, job in workflow(name)["jobs"].items():
+                with self.subTest(called=name, job=job_name):
+                    first, second = job["steps"][:2]
+                    self.assertEqual(first["uses"], CHECKOUT)
+                    self.assertLessEqual(set(first.get("with", {})), {"persist-credentials"})
+                    self.assertEqual((second["uses"], second["with"]), (CHECKOUT, PLATFORM))
+                    self.assertEqual([s.get("uses") for s in job["steps"]].count(CHECKOUT), 2)
+                    self.assertEqual(job["defaults"], {"run": {"working-directory": "platform"}})
+                    self.assertEqual(job["env"]["PLATFORM_INSTANCE_DIR"], "../${{ inputs.instance_path }}")
+                    for s in job["steps"]:
+                        self.assertNotIn("working-directory", s)
+                        uses = str(s.get("uses", ""))
+                        if uses.startswith("./"):
+                            self.assertRegex(uses, r"^\./platform/\.github/actions/(setup|instance)$")
+                            self.assertGreater(job["steps"].index(s), 1)
+
+    def test_check_instance_workflow_contract(self):
+        check = workflow("platform-check-instance.yml")
+        self.assertEqual(check["permissions"], {"contents": "read"})
+        self.assertFalse(reads_a_secret("platform-check-instance.yml"))
+        run = check["jobs"]["check"]["steps"][-1]["run"]
+        for flag in ("--require-docker", "--require-rules", "--start-images"):
+            self.assertIn(flag, run)
+        inputs = check[True]["workflow_call"]["inputs"]  # the owner's callers pass neither, so both stay on
+        self.assertEqual((inputs["start_images"]["default"], inputs["require_rules"]["default"]), (True, True))
+
+
+class Confirm(unittest.TestCase):
+    """Review focus: a wrong or empty confirmation stops the run before any secret is used."""
+
+    def test_deploy_confirms_before_any_secret(self):
+        jobs = workflow("platform-deploy.yml")["jobs"]
+        job = jobs["confirm"]
+        self.assertEqual(list(jobs)[0], "confirm")
+        self.assertNotIn("environment", job)
+        self.assertNotIn("needs", job)
+        self.assertEqual(job["permissions"], {"contents": "read"})
+        self.assertNotIn("secrets", yaml.safe_dump(job))
+        self.assertEqual([s.get("name", s.get("uses")) for s in job["steps"]], [CHECKOUT, CHECKOUT, CONFIRM])
+        self.assertTrue(all(s["with"]["persist-credentials"] is False for s in job["steps"][:2]))
+        self.assertEqual(job["steps"][2]["env"], {"CONFIRM": "${{ inputs.confirm }}", "MODE": "${{ inputs.mode }}"})
+        self.assertNotIn("${{", job["steps"][2]["run"])
+        self.assertNotIn("if", job["steps"][2])
+        for name, other in jobs.items():
+            if name != "confirm":
+                self.assertIn(other["needs"], ("confirm", ["confirm"]), name)
+                self.assertNotIn("always()", str(other.get("if", "")), name)
+                self.assertNotIn("cancelled()", str(other.get("if", "")), name)
+                self.assertNotIn("failure()", str(other.get("if", "")), name)
+        required = workflow("platform-deploy.yml")[True]["workflow_call"]["inputs"]["confirm"]
+        self.assertEqual((required["type"], required["required"]), ("string", True))
+
+    def confirm(self, where, typed, mode="tailnet"):
+        script = workflow("platform-deploy.yml")["jobs"]["confirm"]["steps"][2]["run"]
+        return subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", script], cwd=ROOT,
+                              env=child_env({"PLATFORM_INSTANCE_DIR": str(where), "CONFIRM": typed, "MODE": mode}),
+                              capture_output=True, text=True, check=False)
+
+    def test_only_the_edge_hosts_name_passes(self):
+        example = instance.instance_dir()
+        hosts = yaml.safe_load(instance.inventory_file(example).read_text())["all"]["children"]
+        (edge,) = hosts["edge"]["hosts"]
+        other = next(iter(hosts.get("database", {}).get("hosts", {"db": None})))  # any name but the edge host's
+        for mode in MODES:
+            r = self.confirm(example, edge, mode)
+            self.assertEqual((r.returncode, r.stdout), (0, ""), (mode, r.stderr))
+        for typed in ("", " ", edge + " ", " " + edge, edge.upper(), edge[:-1], other, "yes", "*", f"{edge}\n{edge}"):
+            with self.subTest(typed=typed):
+                r = self.confirm(example, typed)
+                self.assertEqual(r.returncode, 1, r.stdout)
+                self.assertEqual(r.stdout, "::error::confirm is not the edge host's name in the inventory; nothing ran.\n")
+                self.assertNotIn(edge, r.stdout + r.stderr)
+        r = self.confirm(example, edge, "destroy")
+        self.assertEqual((r.returncode, r.stdout), (1, f"::error::mode is not {MODE_WORDS}; nothing ran.\n"), r.stderr)
+
+    def test_an_inventory_without_exactly_one_edge_host_never_passes(self):
+        with tempfile.TemporaryDirectory() as d:
+            copy = Path(d, "instance")
+            shutil.copytree(instance.instance_dir(), copy)
+            inventory = instance.inventory_file(copy)
+            doc = yaml.safe_load(inventory.read_text())
+            (edge,) = doc["all"]["children"]["edge"]["hosts"]
+            doc["all"]["children"]["edge"]["hosts"]["edge-02"] = {}
+            inventory.write_text(yaml.safe_dump(doc))
+            for typed in (edge, "edge-02", ""):
+                r = self.confirm(copy, typed)
+                self.assertNotEqual(r.returncode, 0, typed)
+                self.assertIn("more than one edge host", r.stderr)
+            doc["all"]["children"]["edge"]["hosts"] = {}
+            inventory.write_text(yaml.safe_dump(doc))
+            self.assertNotEqual(self.confirm(copy, "").returncode, 0)
+            inventory.unlink()
+            self.assertNotEqual(self.confirm(copy, edge).returncode, 0)
+
+
+class Plan(unittest.TestCase):
+    """Mode plan cannot change the droplet or a repository: check mode only, no token that could, nothing committed."""
+
+    def setUp(self):
+        self.jobs = workflow("platform-deploy.yml")["jobs"]
+        self.job = self.jobs["plan"]
+
+    def test_plan_changes_nothing_by_construction(self):
+        job = self.job
+        self.assertEqual((job["needs"], job["if"]), ("confirm", "inputs.mode == 'plan'"))
+        self.assertEqual(self.jobs["deploy"]["if"], "inputs.mode != 'plan'")
+        self.assertEqual(set(self.jobs), {"confirm", "deploy", "plan"})
+        self.assertEqual(job["permissions"], {"contents": "read"})
+        self.assertEqual(job["environment"], "${{ inputs.environment }}")
+        self.assertEqual(job["env"], {"PLATFORM_INSTANCE_DIR": "../${{ inputs.instance_path }}"})
+        names = [s.get("name", s.get("uses")) for s in job["steps"]]
+        self.assertEqual(names, [CHECKOUT, CHECKOUT, "./platform/.github/actions/setup", "Credentials (files only, never echoed)",
+                                 "Join tailnet as ephemeral tag:deploy", PLAN, "Leave tailnet", PLAN_GUARD])
+        self.assertTrue(all(s["with"]["persist-credentials"] is False for s in job["steps"][:2]))
+        body = yaml.safe_dump(job)
+        # The two secrets a check run needs: the SSH key to reach the edge, the SOPS key to read its variables and the tailnet key.
+        self.assertEqual(set(re.findall(r"secrets\.(\w+)", body)), {"DEPLOY_SSH_KEY", "SOPS_AGE_SSH_PRIVATE_KEY"})
+        for banned in ("secrets[", "github.token", "GITHUB_TOKEN", "DIGITALOCEAN", "state_token", "x-access-token", "upload-artifact",
+                       "GITHUB_OUTPUT\n", "provision.yml", "bootstrap-users.yml", "edge_connect"):
+            self.assertNotIn(banned, body)
+        runs = "\n".join(s.get("run", "") for s in job["steps"])
+        self.assertNotRegex(runs, r"\bgit\b(?![^\n]*\bstatus --porcelain\b)")
+        self.assertNotRegex(runs, r"\b(add|commit|push|curl|scp)\b")
+        credentials = next(s for s in self.jobs["deploy"]["steps"] if s.get("name") == names[3])
+        self.assertEqual(job["steps"][3], credentials)
+        self.assertEqual(job["steps"][4], {"name": names[4], "id": "ts", "run": "scripts/runner-tailnet.sh up"})
+        self.assertEqual(job["steps"][6], {"name": "Leave tailnet", "if": "always()", "run": "scripts/runner-tailnet.sh down"})
+
+    def test_the_only_play_is_site_in_check_mode_and_its_output_goes_to_the_report(self):
+        step = self.job["steps"][5]
+        self.assertEqual(step["shell"], "bash")  # pipefail: a failed play fails the step whatever the report says
+        self.assertNotIn("if", step)
+        self.assertEqual(step["env"], {"ANSIBLE_STDOUT_CALLBACK": "ansible.posix.json", "EDGE_IP": "${{ steps.ts.outputs.edge_ip }}",
+                                       "ROTATE": "${{ inputs.rotate_deploy_key }}"})
+        self.assertEqual(step["run"], 'ansible-playbook playbooks/site.yml --check --diff -e "edge_tailnet_address=$EDGE_IP" '
+                                      '-e "rotate_deploy_key=$ROTATE" \\\n'
+                                      '  | python3 scripts/plan-report.py --allow plan-allow.txt | tee -a "$GITHUB_STEP_SUMMARY"\n')
+        plays = [s for s in self.job["steps"] if "ansible-playbook" in s.get("run", "")]
+        self.assertEqual(plays, [step])
+        self.assertTrue((ROOT / "plan-allow.txt").is_file())
+        check = (ROOT / "scripts/check-instance.sh").read_text()
+        self.assertIn("check-mode-test.py Classification.test_site_is_check_safe", check)
+
+    def guard(self, d, instance_path, write=None):
+        """The guard's script in a caller's repository with the platform's beneath it; write is a path a step left behind."""
+        ws = Path(d, "ws")
+        for repo, tracked in ((ws, f"{instance.DEFAULT}/a.yml"), (ws / "platform", "scripts/x.sh")):
+            (repo / tracked).parent.mkdir(parents=True)
+            (repo / tracked).write_text("x\n")
+            for args in (["init", "-q"], ["add", "-A", "--", tracked], ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "x"]):
+                subprocess.run(["git", "-C", str(repo), *args], env=child_env(), check=True, capture_output=True)
+        if write:
+            (ws / write).parent.mkdir(parents=True, exist_ok=True)
+            (ws / write).write_text("left behind\n")
+        return subprocess.run(["bash", "--noprofile", "--norc", "-e", "-c", self.job["steps"][7]["run"]], cwd=ws / "platform",
+                              env=child_env({"PLATFORM_INSTANCE_DIR": f"../{instance_path}"}), capture_output=True, text=True, check=False)
+
+    def test_the_guard_fails_on_a_write_into_either_tree_and_names_only_the_path(self):
+        self.assertEqual(self.job["steps"][7]["if"], "always()")
+        for instance_path in (instance.DEFAULT, "."):
+            with tempfile.TemporaryDirectory() as d:
+                r = self.guard(d, instance_path)
+                self.assertEqual((r.returncode, r.stdout), (0, ""), (instance_path, r.stderr))
+            for write, shown in ((f"{instance.DEFAULT}/a.yml", f" M {instance.DEFAULT}/a.yml"),
+                                 (f"{instance.DEFAULT}/new.retry", "?? "), ("platform/scripts/x.sh", " M scripts/x.sh"),
+                                 ("platform/plan.json", "?? plan.json")):
+                with self.subTest(instance_path=instance_path, write=write), tempfile.TemporaryDirectory() as d:
+                    r = self.guard(d, instance_path, write)
+                    self.assertEqual(r.returncode, 1, r.stdout)
+                    self.assertIn("::error::the plan wrote into a checkout; the paths follow\n", r.stdout)
+                    self.assertIn(shown, r.stdout)
+                    self.assertNotIn("left behind", r.stdout + r.stderr)
+
+
+class Pins(unittest.TestCase):
+    """Review focus: callers that name different platform commits fail check-instance, which names both."""
+
+    def problems(self, files):
+        with tempfile.TemporaryDirectory() as d:
+            for name, text in files.items():
+                Path(d, name).write_text(text)
+            r = run_callers(d)
+            return r.returncode, (r.stdout + r.stderr).strip()
+
+    def test_the_rule(self):
+        remote = "o/platform/.github/workflows/platform-{}.yml@{}"
+        home = "o/home/.github/workflows/home-{}-host.yml@{}"
+
+        def platform_at(sha):
+            return {"platform_repository": "o/platform", "platform_ref": sha}
+
+        self.assertEqual(self.problems({**{"deploy.yml": caller_text(remote.format("deploy", SHA_A))},
+                                        "db-host.yml": caller_text(home.format("db", SHA_B), platform_at(SHA_A)),
+                                        "app-host.yml": caller_text(home.format("app", SHA_B), platform_at(SHA_A))}),
+                         (0, f"1 caller(s) at o/platform@{SHA_A}; 2 home caller(s) at o/home@{SHA_B}"))
+        good = {"deploy.yml": caller_text(remote.format("deploy", SHA_A)),
+                "verify.yml": caller_text(remote.format("verify", SHA_A))}
+        self.assertEqual(self.problems(good), (0, f"2 caller(s) at o/platform@{SHA_A}"))
+        self.assertEqual(self.problems({"check.yml": caller_text("./.github/workflows/platform-check-instance.yml")}),
+                         (0, "1 caller(s) at this repository@${{ github.sha }}"))
+        sha256 = "c" * 64  # a SHA-256 repository's commit
+        self.assertEqual(self.problems({"deploy.yml": caller_text(remote.format("deploy", sha256))}), (0, f"1 caller(s) at o/platform@{sha256}"))
+        self.assertEqual(self.problems({"deploy.yml": caller_text(remote.format("deploy", "c" * 50))})[0], 1)
+        self.assertEqual(self.problems({"other.yml": yaml.safe_dump({"on": "push", "jobs": {"a": {"steps": []}}})}),
+                         (3, "no caller workflows in this instance"))
+        cases = {
+            "two commits": ({**good, "verify.yml": caller_text(remote.format("verify", SHA_B))},
+                            [f"o/platform@{SHA_A} (deploy.yml)", f"o/platform@{SHA_B} (verify.yml)", "more than one platform commit"]),
+            "a stale platform_ref input": ({"deploy.yml": caller_text(remote.format("deploy", SHA_A), {"platform_ref": SHA_A})},
+                                           ["deploy.yml: platform_ref is not an input of the called workflow"]),
+            "a branch": ({"deploy.yml": caller_text(remote.format("deploy", "main"))}, ["o/platform@main, which is not a full commit SHA"]),
+            "a tag": ({"deploy.yml": caller_text(remote.format("deploy", "v1"))}, ["o/platform@v1, which is not a full commit SHA"]),
+            "a short SHA": ({"deploy.yml": caller_text(remote.format("deploy", "a" * 7))}, ["not a full commit SHA"]),
+            "a stale platform_repository input": ({"deploy.yml": caller_text(remote.format("deploy", SHA_A), {"platform_repository": "o/fork"})},
+                                                  ["deploy.yml: platform_repository is not an input of the called workflow"]),
+            "two repositories": ({**good, "verify.yml": caller_text(f"p/platform/.github/workflows/platform-verify.yml@{SHA_A}")},
+                                 ["more than one platform commit", "p/platform@"]),
+            "a home caller on another platform commit": ({**good, "db-host.yml": caller_text(home.format("db", SHA_A), platform_at(SHA_B))},
+                                                         [f"runs the platform at o/platform@{SHA_B}, not at o/platform@{SHA_A}"]),
+            "a home caller on another platform repository": ({**good, "db-host.yml": caller_text(home.format("db", SHA_A), {**platform_at(SHA_A), "platform_repository": "p/platform"})},
+                                                             ["runs the platform at p/platform@"]),
+            "a home caller that names no platform": ({**good, "db-host.yml": caller_text(home.format("db", SHA_A), {"platform_ref": SHA_A})},
+                                                     ["db-host.yml: a home caller passes platform_repository and platform_ref"]),
+            "two home commits": ({**good, "db-host.yml": caller_text(home.format("db", SHA_A), platform_at(SHA_A)),
+                                  "app-host.yml": caller_text(home.format("app", SHA_B), platform_at(SHA_A))},
+                                 ["more than one home commit", f"o/home@{SHA_A} (db-host.yml)", f"o/home@{SHA_B} (app-host.yml)"]),
+            "a home caller on a branch": ({**good, "db-host.yml": caller_text(home.format("db", "main"), platform_at(SHA_A))},
+                                          ["o/home@main, which is not a full commit SHA"]),
+        }
+        for label, (files, wants) in cases.items():
+            with self.subTest(case=label):
+                rc, out = self.problems(files)
+                self.assertEqual(rc, 1, out)
+                for want in wants:
+                    self.assertIn(want, out)
+
+    def test_mismatched_pins_fail_check_instance(self):
+        """Through scripts/check-instance.sh, on a copy of the example that calls the platform at two commits."""
+        remote = "o/platform/.github/workflows/platform-{}.yml@{}"
+        with tempfile.TemporaryDirectory() as d:
+            copy = Path(d, "instance")
+            shutil.copytree(instance.instance_dir(), copy)
+            workflows = copy / ".github/workflows"
+            workflows.mkdir(parents=True)
+            (workflows / "deploy.yml").write_text(caller_text(remote.format("deploy", SHA_A)))
+            (workflows / "verify.yml").write_text(caller_text(remote.format("verify", SHA_B)))
+            r = subprocess.run([str(ROOT / "scripts/check-instance.sh"), str(copy)], cwd=ROOT, env=child_env(), capture_output=True, text=True, check=False)
+            self.assertEqual(r.returncode, 1, r.stdout[-2000:])
+            self.assertIn("FAIL: callers: every workflow that calls the platform names one commit", r.stdout)
+            self.assertIn(f"o/platform@{SHA_A} (deploy.yml); o/platform@{SHA_B} (verify.yml)", r.stdout)
+            (workflows / "verify.yml").write_text(caller_text(remote.format("verify", SHA_A)))
+            r = subprocess.run([str(ROOT / "scripts/check-instance.sh"), str(copy)], cwd=ROOT, env=child_env(), capture_output=True, text=True, check=False)
+            self.assertIn("PASS: callers: every workflow that calls the platform names one commit "
+                          f"(2 caller(s) at o/platform@{SHA_A})", r.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()
