@@ -34,7 +34,7 @@ ts = _load("tenant_stack_test", "scripts/tenant-stack-test.py")
 import instance  # noqa: E402  (scripts/ is on sys.path through tenant-stack-test)
 import tenant_test_vars  # noqa: E402
 import scratch_checkout  # noqa: E402
-from child_env import isolate, caller_path, patched_environ  # noqa: E402
+from child_env import child_env, isolate, caller_path, patched_environ  # noqa: E402
 
 isolate()  # in-process production code starts its children under the allow-list
 
@@ -159,7 +159,8 @@ CODE_RULES = {
                                                "_Matcher.search": {"os.getpid", "subprocess.Popen", "subprocess.PIPE",
                                                                    "subprocess.DEVNULL"}}},
     "scripts/core_secret_keys.py": {"imports": set(), "call_sites": {}},
-    "scripts/instance.py": {"imports": {"os", "pathlib"}, "call_sites": {"instance_dir": {"os.environ"}, "extra_vars_file": {"os.environ"}}},
+    "scripts/instance.py": {"imports": {"os", "pathlib"}, "call_sites": {"instance_dir": {"os.environ"}, "extra_vars_file": {"os.environ"},
+                                                                  "external_example": {"os.environ"}}},
 }
 BANNED_MODULES = {"os", "subprocess", "socket", "shutil", "importlib"}
 BANNED_NAMES = {"eval", "exec", "__import__", "__builtins__"}
@@ -1482,6 +1483,47 @@ class PreflightInCheckMode(unittest.TestCase):
         self.assertNotEqual(rc, 0, out)
         self.assertIn("Tenants new to this edge have unusable secrets: ok: ok_internal_api_token", out)
         self.assertNotIn("t" * 40, out)
+
+
+# ---------- role choices a host's facts or an instance var decide ----------
+@unittest.skipUnless(ts.ansible_playbook(), "ansible-playbook is required")
+class RoleChoices(unittest.TestCase):
+    """One task of a role, run alone on localhost with the given facts and vars; what it chose comes back as JSON."""
+
+    @staticmethod
+    def task_of(tasks_file, task_name):
+        return next(t for t in walk(yaml.safe_load((ROOT / tasks_file).read_text())) if t.get("name") == task_name)
+
+    def choose(self, task, result, facts=None, extra=None, defaults=None):
+        with tempfile.TemporaryDirectory() as d:
+            out = Path(d) / "out.json"
+            play = [{"hosts": "localhost", "connection": "local", "gather_facts": False,
+                     "vars_files": [str(ROOT / "versions.yml"), *([str(ROOT / defaults)] if defaults else [])],
+                     "vars": {"ansible_facts": facts or {}},
+                     "tasks": [task, {"ansible.builtin.copy": {"dest": str(out), "content": "{{ " + result + " | to_json }}"}}]}]
+            (Path(d) / "play.yml").write_text(yaml.safe_dump(play))
+            r = ts.run(ts.ansible_playbook(), "-i", "localhost,", "-e", f"ansible_python_interpreter={sys.executable}",
+                       *(["-e", json.dumps(extra)] if extra else []), str(Path(d) / "play.yml"), cwd=ROOT,
+                       env=child_env({"ANSIBLE_NOCOLOR": "1", "ANSIBLE_LOCAL_TEMP": str(Path(d) / "tmp")}))
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            return json.loads(out.read_text())
+
+    def test_docker_debian13_set(self):
+        versions = yaml.safe_load((ROOT / "versions.yml").read_text())
+        task = self.task_of("roles/docker/tasks/main.yml", "Pick the pinned Docker package set")
+        pick = lambda facts: self.choose(task, "_docker_packages", facts)
+        self.assertEqual(pick({"distribution": "Debian", "distribution_major_version": "13"}), versions["docker_packages_debian13"])
+        self.assertEqual(pick({"distribution": "Debian", "distribution_major_version": "12"}), versions["docker_packages"])
+        self.assertEqual(pick({"distribution": "Ubuntu", "distribution_major_version": "26"}), versions["docker_packages"])
+
+    def test_deploy_authorized_key_override(self):
+        # The authorized_key task's own `key`, read as a fact so the test never touches an authorized_keys file.
+        wanted = self.task_of("roles/tailnet_host/tasks/base.yml", "Authorise the deploy key")["ansible.posix.authorized_key"]["key"]
+        key = lambda extra: self.choose({"ansible.builtin.set_fact": {"_probe": wanted}}, "_probe", extra=extra,
+                                        defaults="roles/tailnet_host/defaults/main.yml")
+        self.assertEqual(key({"deploy_ssh_public_key": "ssh-ed25519 AAAA-edge"}), "ssh-ed25519 AAAA-edge")
+        self.assertEqual(key({"deploy_ssh_public_key": "ssh-ed25519 AAAA-edge", "deploy_authorized_key": "ssh-ed25519 AAAA-node"}),
+                         "ssh-ed25519 AAAA-node")
 
 
 if __name__ == "__main__":

@@ -30,7 +30,7 @@
 - name: Authorise the deploy key
   ansible.posix.authorized_key:
     user: "{{ deploy_user }}"
-    key: "{{ deploy_ssh_public_key }}"
+    key: "{{ deploy_authorized_key }}"
     exclusive: true
 
 - name: Sudo for the deploy and admin users

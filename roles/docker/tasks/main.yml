@@ -17,9 +17,16 @@
       Signed-By: /etc/apt/keyrings/docker.asc
   register: _docker_repo
 
+- name: Pick the pinned Docker package set
+  ansible.builtin.set_fact:
+    _docker_packages: >-
+      {{ docker_packages_debian13
+      if ansible_facts.distribution == 'Debian' and ansible_facts.distribution_major_version == '13'
+      else docker_packages }}
+
 - name: Install pinned Docker packages
   ansible.builtin.apt:
-    name: "{{ docker_packages | dict2items | map(attribute='key') | zip(docker_packages | dict2items | map(attribute='value')) | map('join', '=') | list }}"
+    name: "{{ _docker_packages | dict2items | map(attribute='key') | zip(_docker_packages | dict2items | map(attribute='value')) | map('join', '=') | list }}"
     update_cache: "{{ _docker_repo is changed }}"
     allow_downgrade: true
 
@@ -27,7 +34,7 @@
   ansible.builtin.dpkg_selections:
     name: "{{ item }}"
     selection: hold
-  loop: "{{ docker_packages.keys() | list }}"
+  loop: "{{ _docker_packages.keys() | list }}"
 
 - name: Daemon config (bounded logs, live-restore, real client IPs on published ports)
   ansible.builtin.copy:

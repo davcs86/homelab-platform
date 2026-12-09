@@ -276,6 +276,35 @@ class Paths(unittest.TestCase):
         self.assertEqual(r.stdout, "/nonexistent/instance|/caller/hosts.yml")
 
 
+class ExternalExample(unittest.TestCase):
+    """PLATFORM_EXTERNAL_EXAMPLE names one more example the platform's tests accept, only when its README carries the marker."""
+
+    def require(self, readme, instance_dir=None, external=None):
+        with tempfile.TemporaryDirectory() as d:
+            if readme is not None:
+                (Path(d) / "README.md").write_text(readme)
+            env = child_env({"PLATFORM_INSTANCE_DIR": instance_dir or d, "PLATFORM_EXTERNAL_EXAMPLE": external or d})
+            return subprocess.run([sys.executable, "-c", "import tenant_test_vars; tenant_test_vars.require_example()"],
+                                  cwd=ROOT / "scripts", env=env, capture_output=True, text=True)
+
+    def test_a_marked_directory_passes(self):
+        r = self.require("# An example\n<!-- platform-example -->\n")
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_an_unmarked_directory_or_one_without_a_readme_exits(self):
+        for readme in ("# An example\n", None):
+            r = self.require(readme)
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("the platform's tests run on the example instance", r.stderr)
+
+    def test_the_marked_directory_is_accepted_only_as_the_instance(self):
+        r = self.require("<!-- platform-example -->\n", instance_dir=str(ROOT / "examples/instance"))
+        self.assertEqual(r.returncode, 0, r.stderr)  # the in-tree example always passes
+        with tempfile.TemporaryDirectory() as other:
+            r = self.require("<!-- platform-example -->\n", instance_dir=other)
+            self.assertNotEqual(r.returncode, 0)
+
+
 # ---------- child environments ----------
 # Fail closed: what the guard cannot follow is a finding. subprocess's starters need an allow-listed env=; any other
 # starter, an aliased or from-import of subprocess or os, and any read of the caller's environment is one.

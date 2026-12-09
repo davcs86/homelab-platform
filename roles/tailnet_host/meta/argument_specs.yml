@@ -8,3 +8,4 @@ argument_specs:
       tailnet_host_tag: {type: str, required: true}
       tailnet_host_authkey_env: {type: str, required: true}
       tailnet_host_workflow: {type: str, required: true}
+      deploy_authorized_key: {type: str, required: false, description: "Key the deploy user is authorised with; default deploy_ssh_public_key"}

@@ -73,6 +73,12 @@ def extra_vars_file() -> Path | None:
     return (ROOT / name).resolve() if name else None
 
 
+def external_example() -> Path | None:
+    """PLATFORM_EXTERNAL_EXAMPLE, relative to the repo root: a sibling repo's example, trusted only with its README marker."""
+    name = os.environ.get("PLATFORM_EXTERNAL_EXAMPLE")
+    return (ROOT / name).resolve() if name else None
+
+
 def edge_vars_files(inst: Path | None = None) -> list[Path]:
     """What the edge play sees as variables: the core pins, the inventory's group `all` in name order, the test overlay, the registry."""
     return [core_versions(), *sorted(vars_dir(inst).glob("*.yml")), *filter(None, [extra_vars_file()]), registry_file(inst)]
