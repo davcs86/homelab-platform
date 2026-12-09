@@ -1232,6 +1232,18 @@ def core_containers():
     return out
 
 
+def unhealthy_logs():
+    """The last log lines of every core container not running healthy: a failed start shows its cause."""
+    out = []
+    for cid in run("docker", "ps", "-aq", "--filter", f"label=com.docker.compose.project={CORE_PROJECT}").stdout.split():
+        info = json.loads(run("docker", "inspect", cid).stdout)[0]
+        st = info["State"]
+        if st["Status"] != "running" or st.get("Health", {}).get("Status", "healthy") != "healthy":
+            logs = run("docker", "logs", "--tail", "60", cid)
+            out.append(f"\n--- {info['Name']} ({st['Status']}, exit {st['ExitCode']}) ---\n{logs.stdout}{logs.stderr}")
+    return "".join(out)
+
+
 @unittest.skipIf(tenant_test_vars.HOME, "the core with every switch off: runs on examples/instance")
 @unittest.skipUnless(REQUIRE or (docker_ready() and ansible_playbook() and can_be_root()),
                      "a Docker daemon, ansible-playbook and root (or sudo -n) are required")
@@ -1252,7 +1264,7 @@ class Core(unittest.TestCase):
         compose = d / "edge/compose.yml"
         self.addCleanup(lambda: root_run(["docker", "compose", "-p", CORE_PROJECT, "down", "-v", "--remove-orphans"], home))
         rc, out = run_core(d / "work", d / "edge", home)
-        self.assertEqual(rc, 0, out[-20000:])
+        self.assertEqual(rc, 0, out[-20000:] + unhealthy_logs())
         services = set(root_run(["docker", "compose", "-f", str(compose), "config", "--services"], home).stdout.split())
         self.assertEqual(services, {"headscale", "caddy", "gatus", "ntfy", "lldap", "authelia"})
         first = core_containers()
