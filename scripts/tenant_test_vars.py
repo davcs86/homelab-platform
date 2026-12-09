@@ -33,8 +33,17 @@ FIXTURES_DIR = ROOT / "scripts/tenant-fixtures"  # fixtures used beside an insta
 LDAP_FIXTURE_REGISTRY = FIXTURES_DIR / "registry-ldap.yml"
 
 
+EXTERNAL_MARKER = "<!-- platform-example -->"  # a sibling repo's example the platform's tests may run on
+
+
+def _external_example() -> Path | None:
+    """The instance.external_example() directory, only when its README.md carries the marker."""
+    d = instance.external_example()
+    return d if d and (d / "README.md").is_file() and EXTERNAL_MARKER in (d / "README.md").read_text() else None
+
+
 def is_example() -> bool:
-    return instance.instance_dir() in (EXAMPLE.resolve(), EXAMPLE_HOME.resolve())
+    return instance.instance_dir() in (EXAMPLE.resolve(), EXAMPLE_HOME.resolve(), _external_example())
 
 
 def _home_switch() -> bool:

@@ -1,0 +1,2 @@
+---
+deploy_authorized_key: "{{ deploy_ssh_public_key }}"
