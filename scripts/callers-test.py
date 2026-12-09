@@ -54,6 +54,8 @@ def caller_text(uses, given=None):
 def run_callers(directory):
     return subprocess.run([sys.executable, str(ROOT / "scripts/check_instance.py"), "callers", str(directory)], cwd=ROOT,
                           env=child_env({"PLATFORM_INSTANCE_DIR": str(instance.instance_dir())}), capture_output=True, text=True, check=False)
+
+
 INSTANCE_STEP = "Instance directory for the later steps (scripts/instance.sh)"
 
 

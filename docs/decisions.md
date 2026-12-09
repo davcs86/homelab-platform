@@ -293,7 +293,7 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
   (the export tool itself stays behind); `scripts/platform-ci-test.py` keeps that
   CI to the owner's `ci.yml` less the home side, so the two cannot drift. `release.yml` tags a version once CI Gate is green on `main`.
   Stage 6 froze `homelab-edge`: `callers-test.py` and `caddy-routing-test.sh` now live and run here, and the app-site assertions of
-  the routing test run only on the home example.
+  the routing test run only on the home example, which `homelab-proxmox`'s CI passes (stage 6, tasks 4 and 5).
 - **An instance's required values are a schema** (stage 4, task 4, step 1). Roles define no defaults for the values an instance
   sets in `inventory/group_vars/all/main.yml`, so `schemas/instance.schema.json` requires all of them (the example's) with their
   types; `scripts/instance_schema.py` runs from `check-instance.sh` and names a missing or mistyped key, never a value. It imports

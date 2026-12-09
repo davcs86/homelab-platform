@@ -157,6 +157,10 @@ class Paths(unittest.TestCase):
                 offenders += [f"{rel}: {hit}" for hit in forbidden(path.read_text(errors="replace"))]
         self.assertEqual(offenders, [])
 
+    def test_the_home_side_code_is_absent_from_the_platform(self):
+        for path in ("roles/db_host", "roles/app_host", "playbooks/db.yml", "playbooks/app.yml", "templates/app-deploy"):
+            self.assertFalse((ROOT / path).exists(), path)
+
     def test_only_the_registry_defines_edge_tenants_and_edge_links(self):
         """The registry reaches the plays through include_vars, which outranks inventory, role and play vars: any other
         definition would be silently overridden, or override it from -e. The fixture registry feeds the model in Python only."""
