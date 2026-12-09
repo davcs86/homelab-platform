@@ -5,6 +5,9 @@ name, address, key and secret here is invented: addresses are documentation rang
 whose private halves were never kept, and `secrets/` is encrypted to a committed test key that protects only fake values
 (`secrets/TEST-KEY.md`). Its tenants are the platform's fixture tenants: `ok`, `ok-mcp` and `ok-files`.
 
+`PLATFORM_EXTERNAL_EXAMPLE` (absolute, or relative to the repository root) names one more example directory a sibling repo keeps; the
+platform's tests accept it as `PLATFORM_INSTANCE_DIR` only when its `README.md` contains `<!-- platform-example -->`.
+
 Validate any instance, this one included, with `scripts/check-instance.sh <instance dir>`.
 
 ## This example has no home peers

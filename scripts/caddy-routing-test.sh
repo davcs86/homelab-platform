@@ -13,11 +13,12 @@ image="${1:?caddy image}"
 # home=1 only on the home example, the one instance with app sites; the app-site assertions run there.
 home=0
 [[ -d "$repo_root/examples/instance-home" && "$PLATFORM_INSTANCE_DIR" == "$(cd "$repo_root/examples/instance-home" && pwd -P)" ]] && home=1
-# PLATFORM_EXTERNAL_EXAMPLE (relative to the repo root): one more example, accepted only with the README marker.
+# PLATFORM_EXTERNAL_EXAMPLE (absolute, or relative to the repo root): one more example, accepted only with the README marker.
 external=0
-if [[ -n "${PLATFORM_EXTERNAL_EXAMPLE:-}" && -f "$repo_root/$PLATFORM_EXTERNAL_EXAMPLE/README.md" ]] \
-  && grep -qF '<!-- platform-example -->' "$repo_root/$PLATFORM_EXTERNAL_EXAMPLE/README.md" \
-  && [[ "$PLATFORM_INSTANCE_DIR" == "$(cd "$repo_root/$PLATFORM_EXTERNAL_EXAMPLE" && pwd -P)" ]]; then external=1; fi
+ext="${PLATFORM_EXTERNAL_EXAMPLE:-}"
+[[ -z "$ext" || "$ext" == /* ]] || ext="$repo_root/$ext"
+if [[ -n "$ext" && -f "$ext/README.md" ]] && grep -qF '<!-- platform-example -->' "$ext/README.md" \
+  && [[ "$PLATFORM_INSTANCE_DIR" == "$(cd "$ext" && pwd -P)" ]]; then external=1; fi
 [[ "$PLATFORM_INSTANCE_DIR" == "$(cd "$repo_root/examples/instance" && pwd -P)" || "$home" == 1 || "$external" == 1 ]] || {
   echo "$(basename "$0"): the platform's tests run on an example instance; set PLATFORM_INSTANCE_DIR=examples/instance" >&2; exit 1; }
 work="$(mktemp -d)"
