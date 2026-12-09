@@ -1504,7 +1504,7 @@ class RoleChoices(unittest.TestCase):
             (Path(d) / "play.yml").write_text(yaml.safe_dump(play))
             r = ts.run(ts.ansible_playbook(), "-i", "localhost,", "-e", f"ansible_python_interpreter={sys.executable}",
                        *(["-e", json.dumps(extra)] if extra else []), str(Path(d) / "play.yml"), cwd=ROOT,
-                       env=child_env({"ANSIBLE_NOCOLOR": "1"}))
+                       env=child_env({"ANSIBLE_NOCOLOR": "1", "ANSIBLE_LOCAL_TEMP": str(Path(d) / "tmp")}))
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             return json.loads(out.read_text())
 
