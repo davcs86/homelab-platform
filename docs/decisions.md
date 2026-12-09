@@ -287,11 +287,13 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
   platform callers instead of disabling the workflows, so nothing here can deploy the edge; its `workflow_call`
   workflows stay as the platform's source. Step 8 (strip) waits for stage 6 (owner, 2026-12-08). The record is the private repo's `docs/cutover-2026.md`.
 - **The export holds what the platform's tests can run on alone** (stage 4, task 3, part 2). It also leaves behind the suites bound
-  to the owner's repo (`callers-test.py`, `workflow-equivalence-test.py`, `owner-instance-test.py`), `examples/instance-home` and the
+  to the owner's repo (`workflow-equivalence-test.py`, `owner-instance-test.py`), `examples/instance-home` and the
   example's `home.sops.yaml`. A test that needs the owner's `instance/`, `roles/db_host` or the home example skips or narrows when
   it is absent; the owner's repo still runs it in full. The export carries its own `ci.yml` and `release.yml` from `scripts/export/`
-  (`caddy-routing-test.sh` and the export tool itself stay behind); `scripts/platform-ci-test.py` keeps that
+  (the export tool itself stays behind); `scripts/platform-ci-test.py` keeps that
   CI to the owner's `ci.yml` less the home side, so the two cannot drift. `release.yml` tags a version once CI Gate is green on `main`.
+  Stage 6 froze `homelab-edge`: `callers-test.py` and `caddy-routing-test.sh` now live and run here, and the app-site assertions of
+  the routing test run only on the home example, which `homelab-proxmox`'s CI passes (stage 6, tasks 4 and 5).
 - **An instance's required values are a schema** (stage 4, task 4, step 1). Roles define no defaults for the values an instance
   sets in `inventory/group_vars/all/main.yml`, so `schemas/instance.schema.json` requires all of them (the example's) with their
   types; `scripts/instance_schema.py` runs from `check-instance.sh` and names a missing or mistyped key, never a value. It imports

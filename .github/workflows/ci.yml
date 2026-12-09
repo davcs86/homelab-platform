@@ -39,6 +39,8 @@ jobs:
         run: python3 scripts/instance-paths-test.py
       - name: Workflows that commit state (the token the caller names, checked first, pushed in the instance's repository)
         run: python3 scripts/workflow-push-test.py
+      - name: Callers and called workflows (thin callers at one commit, two trees, confirm before any secret, the actions' paths)
+        run: python3 scripts/callers-test.py
       - name: Image-pin bump script and its workflow (offline, fake registry, git and gh)
         run: python3 scripts/bump-image-pin-test.py
       - name: Platform bump script and its workflow (offline, fake gh, git without a remote)
@@ -157,6 +159,8 @@ jobs:
             -e "@$RUNNER_TEMP/model.json"
           docker run --rm -e DESEC_TOKEN=validate -v "$RUNNER_TEMP/Caddyfile:/etc/caddy/Caddyfile:ro" edge-caddy:ci \
             caddy validate --config /etc/caddy/Caddyfile
+      - name: Routing, rate limits, body caps, tailnet split (offline, mock upstreams; the example's tenants and portal)
+        run: scripts/caddy-routing-test.sh edge-caddy:ci
 
   sso:
     runs-on: ubuntu-24.04
