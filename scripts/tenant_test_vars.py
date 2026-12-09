@@ -58,6 +58,14 @@ HOME = _home_switch()  # the home switches are on
 home_only = unittest.skipUnless(HOME, "needs the home peers: runs on examples/instance-home")
 
 
+def home_example() -> Path | None:
+    """The home example directory: in-tree if present, else the accepted external example when it is the instance and HOME is on."""
+    if EXAMPLE_HOME.is_dir():
+        return EXAMPLE_HOME
+    ext = _external_example()
+    return ext if HOME and ext and instance.instance_dir() == ext else None
+
+
 def require_example() -> None:
     """The platform's tests assert the example instance's values: refuse any other instance, loudly."""
     if not is_example() and not flag("EDGE_CHECK_INSTANCE"):
