@@ -249,6 +249,14 @@ class Template(unittest.TestCase):
         self.assertEqual(mcp["ports"], ["127.0.0.1:9300:9100", "127.0.0.1:9301:9101"])
         self.assertNotIn("stop_grace_period", mcp)
 
+    def test_a_read_only_volume_is_mounted_ro(self):
+        model = copy.deepcopy(self.model)
+        api = next(s for s in model["tenants"][0]["services"] if s["key"] == "api")
+        api["volumes"].append({"key": "legacy", "name": "edge_ok-legacy", "target": "/legacy", "read_only": True})
+        model["tenants"][0]["volumes"].append({"key": "legacy", "name": "edge_ok-legacy", "external": True})
+        compose = yaml.safe_load(rendered_files(model)["ok"]["compose.yml"])
+        self.assertEqual(compose["services"]["ok-api"]["volumes"], ["data:/data", "legacy:/legacy:ro"])
+
     def test_fixed_addresses_links_and_secret_files(self):
         api = self.svc("ok-files", "ok-files-api")
         self.assertEqual(api["networks"], {"ok-files": {"ipv4_address": "172.16.201.42", "gw_priority": 1},

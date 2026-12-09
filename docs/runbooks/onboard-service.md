@@ -211,6 +211,10 @@ field and, for a clash, both sources; nothing on the edge changes:
 - `adopt_volumes` makes the project use an existing Docker volume by name (`external`). The deploy creates that volume
   when Docker reports it missing (a new host, a lost volume), and never removes or recreates one; an empty new volume
   holds no data, so restore it from the backup.
+- A service mounts a volume read-only with `{path: /legacy, read_only: true}` in place of the path (rendered `:ro`).
+  A service whose `env` sets `IMPORT_FROM` (a tenant kit's one-time import) must mount the adopted volume `legacy`
+  read-only at that path, and `data` must be a different volume: the model refuses anything else, so the legacy
+  database can be neither written nor mistaken for the new one.
 
 **Retire one:** in one PR remove its registry entry, its `edge_links` entry, its manifest, its pin lines with their
 `instance/docs/tenant-versions.md` rows (rule 4; without its registry entry `bump-tenants` no longer bumps it), its runbook and its rows

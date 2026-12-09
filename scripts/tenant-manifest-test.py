@@ -191,6 +191,35 @@ class Model(FixtureModel):
                                            "secret": "smtp_tls.server_crt", "uid": 10001, "mode": "0444"})
         self.assertEqual((admin["name"], admin["profile"], admin["ports"]), ("ok-files-admin", "admin", []))
 
+    def test_a_volume_is_a_path_or_a_read_only_path(self):
+        self.assertEqual(tenant("ok")["services"][0]["volumes"], [{"key": "data", "name": "edge_ok-data", "target": "/data", "read_only": False}])
+        m = build_with(service_extra={"volumes": {"data": "/data", "legacy": {"path": "/legacy", "read_only": True}}})
+        self.assertEqual(m["tenants"][0]["services"][0]["volumes"],
+                         [{"key": "data", "name": "edge_ok-data", "target": "/data", "read_only": False},
+                          {"key": "legacy", "name": "ok_legacy", "target": "/legacy", "read_only": True}])
+        for bad in ({"path": "/legacy", "read_only": False}, {"path": "/legacy"}, {"path": "/legacy", "read_only": True, "x": 1},
+                    {"path": "legacy", "read_only": True}):
+            with self.subTest(bad), self.assertRaises(tenant_model.TenantError):
+                build_with(service_extra={"volumes": {"data": "/data", "legacy": bad}})
+
+    def test_an_import_mounts_an_adopted_read_only_legacy_volume_at_its_path_beside_another_data_volume(self):
+        good = {"env": {"IMPORT_FROM": "/legacy"}, "volumes": {"data": "/data", "legacy": {"path": "/legacy", "read_only": True}}}
+        adopt = lambda data="edge_ok-data-2", legacy="edge_ok-data": lambda v: v["edge_tenants"][0].update(  # noqa: E731
+            {"adopt_volumes": {"data": data, "legacy": legacy}})
+        m = build_with(service_extra=good, registry_edit=adopt())
+        self.assertEqual([v["name"] for v in m["tenants"][0]["volumes"]], ["edge_ok-data-2", "edge_ok-data"])
+        only_data = lambda v: v["edge_tenants"][0].update({"adopt_volumes": {"data": "edge_ok-data"}})  # noqa: E731
+        refusals = (
+            ({"env": {"IMPORT_FROM": "/legacy"}}, only_data, "IMPORT_FROM /legacy needs a read-only volume legacy mounted at /legacy"),
+            ({**good, "volumes": {"data": "/data", "legacy": "/legacy"}}, adopt(), "needs a read-only volume legacy"),
+            ({**good, "env": {"IMPORT_FROM": "/old"}}, adopt(), "IMPORT_FROM /old needs a read-only volume legacy mounted at /old"),
+            (good, only_data, "IMPORT_FROM needs adopt_volumes.legacy"),
+            (good, adopt(data="edge_ok-data"), "IMPORT_FROM needs data and legacy to be different volumes; both are edge_ok-data"),
+        )
+        for extra, registry_edit, message in refusals:
+            with self.subTest(message), self.assertRaisesRegex(tenant_model.TenantError, f"^ok: service api: .*{re.escape(message)}"):
+                build_with(service_extra=extra, registry_edit=registry_edit)
+
     def test_the_migrations_one_time_keys_are_refused(self):
         for key, value in (("retire_networks", ["edge_ok"]), ("retire_paths", ["ok"])):
             with self.subTest(key), self.assertRaisesRegex(tenant_model.TenantError, f"^registry: edge_tenants\\.0: .*'{key}' was unexpected"):

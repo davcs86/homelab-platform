@@ -338,7 +338,7 @@ def compose_volume(entry: str, volumes: dict) -> str | None:
     source, target = entry.split(":")[:2]
     if source.startswith((".", "/")):
         return None
-    return f"{(volumes.get(source) or {}).get('name') or 'edge_' + source}:{target}"
+    return f"{(volumes.get(source) or {}).get('name') or 'edge_' + source}:{target}" + (":ro" if entry.endswith(":ro") else "")
 
 
 def compose_services(compose: dict, tenants) -> dict:
