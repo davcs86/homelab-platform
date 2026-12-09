@@ -20,8 +20,9 @@ itself or with the code, never with a literal value, and prints key names and co
                                            name one platform commit; exit 1 naming the files
                                            and the commits, 3 when the directory holds no caller
   check_instance.py nodes                  each node's SOPS rules (its key and the owner's; its heartbeat file also
-                                           production's), the recipients of every file under secrets/nodes/, and its two
-                                           policy tags; exit 1 naming the rule, file or tag"""
+                                           production's), the rule and recipients of every file under secrets/nodes/<x>/
+                                           (the node rule's but for the heartbeat file), and its two policy tags; exit 1
+                                           naming the rule, file or tag"""
 import json
 import os
 import re
@@ -380,6 +381,9 @@ def node_problems(inst):
             problems.append(f"{rel}: not SOPS-encrypted")
             continue
         where, keys = rule(rel)
+        x = f.relative_to(nodes).parts[0]
+        if x in node_key and rel not in scope[x][1:] and keys != {owner, node_key[x]}:
+            problems.append(f"{where}: the rule for {rel} must list exactly the owner's and node {x}'s keys")
         got = recipients([a.get("recipient") for a in meta.get("age") or [] if isinstance(a, dict)])
         if got != keys:
             problems.append(f"{rel}: encrypted to {len(got - keys)} keys {where} does not list and missing {len(keys - got)} it lists")

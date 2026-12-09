@@ -9,6 +9,12 @@
     - name: Load secrets
       ansible.builtin.include_role:
         name: secrets_load
+    - name: The nodes' secrets directory
+      ansible.builtin.stat:
+        path: "{{ instance_secrets_dir }}/nodes"
+      register: _nodes_dir
+      delegate_to: localhost
+      become: false
     - name: The nodes' heartbeat files
       ansible.builtin.find:
         paths: "{{ instance_secrets_dir }}/nodes"
@@ -16,13 +22,14 @@
         recurse: true
         depth: 2
       register: _heartbeat_files
+      when: _nodes_dir.stat.isdir | default(false)
       delegate_to: localhost
       become: false
     - name: Load the nodes' heartbeat tokens
       community.sops.load_vars:
         file: "{{ item.path }}"
         name: "_heartbeat_secrets_{{ idx }}"
-      loop: "{{ _heartbeat_files.files | sort(attribute='path') }}"
+      loop: "{{ _heartbeat_files.files | default([]) | sort(attribute='path') }}"
       loop_control:
         index_var: idx
         label: "{{ item.path | dirname | basename }}"
@@ -33,7 +40,7 @@
       ansible.builtin.set_fact:
         edge_secrets: "{{ ([edge_secrets] + query('ansible.builtin.vars', *_vars)) | combine }}"
       vars:
-        _vars: "{{ range(_heartbeat_files.files | length) | map('string') | map('regex_replace', '^', '_heartbeat_secrets_') | list }}"
+        _vars: "{{ range(_heartbeat_files.files | default([]) | length) | map('string') | map('regex_replace', '^', '_heartbeat_secrets_') | list }}"
       delegate_to: localhost
       become: false
       no_log: true

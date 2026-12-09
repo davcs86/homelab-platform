@@ -123,10 +123,7 @@ HAND_KEYS, TENANT_TLS_SETS = _KEY_SETS["HAND_KEYS"], _KEY_SETS["TENANT_TLS_SETS"
 
 PLATFORM_FILE, HOME_FILE = "platform.sops.yaml", "home.sops.yaml"
 NODE_HEARTBEAT_FILE = "nodes/{site}/heartbeat.sops.yaml"  # also encrypted to production: the edge's Gatus reads it
-SITE = re.compile(r"[a-z0-9][a-z0-9-]*")
-_bad_sites = [str(m.get("site")) for m in VARS["edge_monitors"] if "site" in m and not SITE.fullmatch(str(m["site"]))]
-if _bad_sites:
-    sys.exit(f"edge_monitors: a heartbeat's site names a directory under secrets/nodes/; not one: {', '.join(_bad_sites)}")
+SITE = re.compile(r"[a-z0-9][a-z0-9-]*")  # as schemas/instance.schema.json's edge_monitors[].site
 # A node's heartbeat token: in that node's own file.
 NODE_OWNED = {m["key"]: NODE_HEARTBEAT_FILE.format(site=m["site"]) for m in VARS["edge_monitors"] if m.get("kind") == "heartbeat" and "site" in m}
 # Where a core key lives, first match wins; every other one is the platform's. A tenant's keys are in its own file (TENANT_OWNED).
@@ -349,6 +346,9 @@ def pgbackrest_db_pki(ca_crt: str, ca_key: str) -> dict:
 
 
 def main() -> None:
+    bad = [str(m["site"]) for m in VARS["edge_monitors"] if "site" in m and not SITE.fullmatch(str(m["site"]))]
+    if bad:
+        sys.exit(f"edge_monitors: a heartbeat's site names a directory under secrets/nodes/; not one: {', '.join(bad)}")
     if len(sys.argv) == 3 and sys.argv[1] == "--fill-missing":
         fill_missing(sys.argv[2])
         return

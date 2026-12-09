@@ -4,7 +4,7 @@ set -euo pipefail
 now="$(date +%s)"
 keys="$(docker compose -f {{ edge_root }}/compose.yml exec -T headscale headscale preauthkeys list -o json)"
 jq -r --argjson now "$now" --argjson warn $((14 * 86400)) '
-  [.[] | select(.reusable == true and (.expiration.seconds // 0) > $now)
+  [(. // [])[] | select(.reusable == true and (.expiration.seconds // 0) > $now)
        | {e: .expiration.seconds, t: (.acl_tags // [])[]} | select(.t | startswith("tag:ci-"))]
   | group_by(.t)[] | max_by(.e) | select(.e - $now < $warn) | "\(.t) \(.e)"' <<<"$keys" |
   while read -r tag expiry; do

@@ -320,6 +320,18 @@ class FillMissing(unittest.TestCase):
         self.assertNotIn("gatus_heartbeat_pve_token", self.decrypt("platform.sops.yaml"))
         self.assertIn(f"{NODE_FILE} 1", r.stdout)
 
+    def test_a_bad_site_stops_a_run_not_an_import(self):
+        bad = _overlay(yaml.safe_dump({"edge_monitors": [{**NODE_BEAT, "site": "../x"}], "pgbackrest_repo_enabled": False}))
+        env = tenant_test_vars.instance_env(bad)
+        r = subprocess.run([sys.executable, "-c", "import init_secrets"], cwd=ROOT / "scripts", env=env, capture_output=True, text=True, check=False)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.write(OLD)
+        before = self.snapshot()
+        r = self.fill(overlay=bad)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("site", r.stderr)
+        self.assertEqual(self.snapshot(), before)
+
     def test_a_file_sops_cannot_decrypt_fails_without_writing(self):
         self.write(OLD)
         self.env["SOPS_AGE_SSH_PRIVATE_KEY_FILE"] = str(self.tmp / "key.pub")  # wrong key

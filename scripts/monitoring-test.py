@@ -240,6 +240,7 @@ class KeyExpiry(unittest.TestCase):
         self.assertEqual(self.run_with([self.key("tag:ci-a", 13, id_=1), self.key("tag:ci-a", 89, id_=2)]), [])  # rotated
         self.assertEqual(self.run_with([self.key("tag:ci-a", 13, reusable=False)]), [])
         self.assertEqual(self.run_with([]), [])
+        self.assertEqual(self.run_with(None), [])  # headscale prints null when it holds no key
         sent = self.run_with([self.key("tag:ci-a", 3), self.key("tag:ci-b", 10, id_=2), self.key("tag:ci-c", 30, id_=3)])
         self.assertEqual([("tag:ci-a" in m, "tag:ci-b" in m) for m in sent], [(True, False), (False, True)])
 
@@ -248,6 +249,25 @@ class KeyExpiry(unittest.TestCase):
         self.assertIn("ExecStart=/usr/local/sbin/headscale-key-expiry", units["service"])
         self.assertIn("OnFailure=edge-notify@%n.service", units["service"])
         self.assertIn("OnCalendar=daily", units["timer"])
+
+    def test_a_plan_on_a_host_without_the_units_passes(self):
+        """The role's tasks verbatim under --check, where the units were never written and systemctl knows none of them."""
+        names = ("Headscale key expiry check and its daily timer", "Enable the key expiry timer",
+                 "Restart the key expiry timer when its unit changed")
+        tasks = yaml.safe_load((ROOT / "roles/stack/tasks/main.yml").read_text())
+        shutil.copytree(ROOT / "roles/stack/templates", self.d / "templates")
+        (self.d / "bin/systemctl").write_text('#!/bin/sh\n'
+                                             'case "$1" in show) echo LoadState=not-found; echo ActiveState=inactive ;; *) exit 1 ;; esac\n')
+        (self.d / "bin/systemctl").chmod(stat.S_IRWXU)
+        play = [{"name": "Plan", "hosts": "localhost", "gather_facts": False,
+                 "tasks": [next(t for t in tasks if t.get("name") == n) for n in names]}]
+        (self.d / "play.yml").write_text(yaml.safe_dump(play, sort_keys=False))
+        (self.d / "vars.json").write_text(json.dumps({"edge_root": "/opt/edge", "ansible_python_interpreter": shutil.which("python3")}))
+        r = subprocess.run(["ansible-playbook", "-i", "localhost,", "-c", "local", "--check", str(self.d / "play.yml"),
+                            "-e", f"@{self.d / 'vars.json'}"], capture_output=True, text=True, timeout=300, cwd=self.d,
+                           env=child_env({"PATH": f"{self.d / 'bin'}:{caller_path()}", "ANSIBLE_NOCOLOR": "1",
+                                          "ANSIBLE_LOCALHOST_WARNING": "false"}))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
 
 if __name__ == "__main__":

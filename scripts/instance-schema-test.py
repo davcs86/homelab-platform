@@ -65,6 +65,17 @@ class InstanceSchema(unittest.TestCase):
         self.assertIn("gatus_port: wrong type", out)
         self.assertNotIn("NOT-A-PORT-CANARY", out)
 
+    def test_a_heartbeat_site_names_one_directory(self):
+        beat = {"name": "n-heartbeat", "group": "home", "kind": "heartbeat", "key": "gatus_heartbeat_n_token", "env": "HEARTBEAT_N_TOKEN",
+                "interval": "3m"}
+        self.edit(lambda d: d.update(edge_monitors=[{**beat, "site": "pve-1"}]))
+        self.assertEqual(self.check()[0], 0, self.check()[1])
+        self.edit(lambda d: d.update(edge_monitors=[{**beat, "site": "../CANARY"}]))
+        rc, out = self.check()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("edge_monitors.0.site", out)
+        self.assertNotIn("CANARY", out)
+
 
 class NodeRules(unittest.TestCase):
     def setUp(self):
@@ -130,6 +141,16 @@ class NodeRules(unittest.TestCase):
         self.assertEqual(rc, 1, out)
         self.assertIn("secrets/nodes/example/heartbeat.sops.yaml", out)
         self.assertNotIn("plaintext", out)
+
+    def test_a_rule_of_its_own_for_a_node_file_must_be_the_nodes(self):
+        own = {"path_regex": str(instance.secrets_dir(Path()) / "nodes/example/join/.*")}
+        for keys, rc in (([OWNER, NODE], 0), ([OWNER, NODE, PRODUCTION], 1)):
+            self.setUp()
+            self.rules(lambda r: r.insert(1, {**own, "age": ",".join(keys)}))
+            self.recipients(instance.secrets_dir(self.inst) / "nodes/example/join/guest.sops.yaml", keys)  # as sops writes it
+            got, out = self.check()
+            self.assertEqual(got, rc, out)
+        self.assertIn("secrets/nodes/example/join/guest.sops.yaml", out)
 
     def test_owner_recipient_only_with_node_rules(self):
         self.assertEqual(self.check(self.example)[0], 0, self.check(self.example)[1])

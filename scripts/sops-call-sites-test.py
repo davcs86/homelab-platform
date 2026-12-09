@@ -62,7 +62,7 @@ class CallSites(unittest.TestCase):
         r = subprocess.run(["ansible-playbook", str(probe), "-e", f"@{co.root / 'extra.json'}"], cwd=co.root, env=co.env(),
                            capture_output=True, text=True, check=False)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        return r.stdout
+        return r.stdout + r.stderr
 
     def key_output(self, key):
         return {"stdout": json.dumps({"key": key, "expiration": {"seconds": EXPIRY}})}
@@ -120,11 +120,12 @@ class CallSites(unittest.TestCase):
             self.assertIn("holds no platform.sops.yaml", r.stdout + r.stderr)
 
     def test_the_edge_loads_every_nodes_heartbeat_file(self):
-        names = ("Load secrets", "The nodes' heartbeat files", "Load the nodes' heartbeat tokens", "Add them to the core's secrets")
+        names = ("Load secrets", "The nodes' secrets directory", "The nodes' heartbeat files", "Load the nodes' heartbeat tokens", "Add them to the core's secrets")
         load = [task("playbooks/site.yml", n) for n in names]
         for co in self.checkouts():
             co.write("platform.sops.yaml", {"platform_value": "p-TEST"})
-            self.play(co, [*load, {"name": "Core only", "ansible.builtin.assert": {"that": "edge_secrets == {'platform_value': 'p-TEST'}"}}], {})
+            out = self.play(co, [*load, {"name": "Core only", "ansible.builtin.assert": {"that": "edge_secrets == {'platform_value': 'p-TEST'}"}}], {})
+            self.assertNotIn(f"{co.secrets('nodes')}' path", out)  # today's instances hold no nodes/: no warning
             for site in ("a", "b"):
                 co.secrets(f"nodes/{site}").mkdir(parents=True)
                 co.write(f"nodes/{site}/heartbeat.sops.yaml", {f"hb_{site}": f"{site}-TEST"})
