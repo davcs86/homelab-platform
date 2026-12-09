@@ -19,7 +19,7 @@ on:
         type: boolean
         default: false
       action:
-        description: list-devices, approve-device, set-tags, force-reauth, remove-device, mint-ci-key or diagnose-boot
+        description: list-devices, approve-device, set-tags, force-reauth, remove-device, mint-ci-key, mint-key, pin-host-key or diagnose-boot
         type: string
         required: true
       registration:
@@ -38,6 +38,45 @@ on:
         description: "set-tags, or optional on approve-device for servers (tag: prefix optional)"
         type: string
         default: ""
+      tag:
+        description: "mint-key: the key's tag (tag: prefix optional)"
+        type: string
+        default: ""
+      expiry_hours:
+        description: "mint-key: hours until the key expires"
+        type: number
+      reusable:
+        description: "mint-key: the key can join more than one node"
+        type: boolean
+        default: false
+      ephemeral:
+        description: "mint-key: nodes that join with it are removed when they go offline"
+        type: boolean
+        default: false
+      recipients:
+        description: "mint-key: comma-separated ssh-ed25519 public keys, the only ones the key file is encrypted to"
+        type: string
+        default: ""
+      path:
+        description: "mint-key: the key file, relative to the instance, under secrets/ and ending .sops.yaml"
+        type: string
+        default: ""
+      skip_if_registered:
+        description: "mint-key: a node name; while headscale has a node of that name, online or not, no key is written to path"
+        type: string
+        default: ""
+      also_ci_key:
+        description: "mint-key: also mint a fresh 24 h tag:ci key into ci-authkey.sops.yaml"
+        type: boolean
+        default: false
+      host:
+        description: "pin-host-key: the inventory hostname (its HostKeyAlias)"
+        type: string
+        default: ""
+      public_key:
+        description: "pin-host-key: the host's ssh-ed25519 public key, one line"
+        type: string
+        default: ""
 
 jobs:
   run:
@@ -51,6 +90,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
+          ref: main
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -59,7 +99,7 @@ jobs:
           path: platform
           persist-credentials: false
       - name: The state token is set
-        if: inputs.state_token_required && inputs.action == 'mint-ci-key'
+        if: inputs.state_token_required && (inputs.action == 'mint-ci-key' || inputs.action == 'mint-key' || inputs.action == 'pin-host-key')
         env:
           STATE_TOKEN: ${{ secrets.PUSH_TOKEN }}
         run: |
@@ -79,8 +119,15 @@ jobs:
           printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/id_ed25519 && chmod 600 ~/.ssh/id_ed25519
           printf '%s\n' "$SOPS_KEY" > "$RUNNER_TEMP/sops_key" && chmod 600 "$RUNNER_TEMP/sops_key"
           echo "SOPS_AGE_SSH_PRIVATE_KEY_FILE=$RUNNER_TEMP/sops_key" >> "$GITHUB_ENV"
-      - id: ts
-        run: scripts/runner-tailnet.sh up
+      - name: Join tailnet as ephemeral tag:deploy (retried while headscale is unreachable, as during a deploy)
+        id: ts
+        run: |
+          for try in $(seq 1 20); do
+            if scripts/runner-tailnet.sh up; then exit 0; fi
+            scripts/runner-tailnet.sh down
+            [ "$try" = 20 ] || sleep 30
+          done
+          exit 1
       - name: Run
         env:
           IN_ACTION: ${{ inputs.action }}
@@ -88,6 +135,16 @@ jobs:
           IN_USER: ${{ inputs.user }}
           IN_DEVICE: ${{ inputs.device }}
           IN_TAGS: ${{ inputs.tags }}
+          IN_TAG: ${{ inputs.tag }}
+          IN_EXPIRY_HOURS: ${{ inputs.expiry_hours }}
+          IN_REUSABLE: ${{ inputs.reusable }}
+          IN_EPHEMERAL: ${{ inputs.ephemeral }}
+          IN_RECIPIENTS: ${{ inputs.recipients }}
+          IN_PATH: ${{ inputs.path }}
+          IN_SKIP_IF_REGISTERED: ${{ inputs.skip_if_registered }}
+          IN_ALSO_CI_KEY: ${{ inputs.also_ci_key }}
+          IN_HOST: ${{ inputs.host }}
+          IN_PUBLIC_KEY: ${{ inputs.public_key }}
         run: |
           if [ "$IN_ACTION" = diagnose-boot ]; then
             exec ansible-playbook playbooks/diag-boot.yml \
@@ -95,9 +152,16 @@ jobs:
           fi
           jq -n --arg action "$IN_ACTION" --arg registration "$IN_REGISTRATION" --arg user "$IN_USER" \
                 --arg device "$IN_DEVICE" --arg tags "$IN_TAGS" --arg edge "${{ steps.ts.outputs.edge_ip }}" \
-                --arg summary "$RUNNER_TEMP/summary.md" \
+                --arg summary "$RUNNER_TEMP/summary.md" --arg paths "$RUNNER_TEMP/paths.txt" \
+                --arg tag "$IN_TAG" --arg expiry_hours "$IN_EXPIRY_HOURS" --arg reusable "$IN_REUSABLE" \
+                --arg ephemeral "$IN_EPHEMERAL" --arg recipients "$IN_RECIPIENTS" --arg path "$IN_PATH" \
+                --arg skip_if_registered "$IN_SKIP_IF_REGISTERED" --arg also_ci_key "$IN_ALSO_CI_KEY" \
+                --arg host "$IN_HOST" --arg public_key "$IN_PUBLIC_KEY" \
                 '{action:$action, registration:$registration, user:$user, device:$device, tags:$tags,
-                  edge_tailnet_address:$edge, summary_file:$summary}' > "$RUNNER_TEMP/vars.json"
+                  edge_tailnet_address:$edge, summary_file:$summary, paths_file:$paths,
+                  tag:$tag, expiry_hours:$expiry_hours, reusable:$reusable, ephemeral:$ephemeral, recipients:$recipients,
+                  path:$path, skip_if_registered:$skip_if_registered, also_ci_key:$also_ci_key,
+                  host:$host, public_key:$public_key}' > "$RUNNER_TEMP/vars.json"
           ansible-playbook playbooks/node-admin.yml -e "@$RUNNER_TEMP/vars.json"
       - name: Summary
         if: always()
@@ -106,18 +170,28 @@ jobs:
           else echo "### ${{ inputs.action }} failed - open the **Run** step for the reason" >> "$GITHUB_STEP_SUMMARY"; fi
       - if: always()
         run: scripts/runner-tailnet.sh down
-      - name: Commit CI key
+      - name: Commit the files the play names
         id: stage
-        if: inputs.action == 'mint-ci-key'
+        if: inputs.action == 'mint-ci-key' || inputs.action == 'mint-key' || inputs.action == 'pin-host-key'
+        env:
+          IN_ACTION: ${{ inputs.action }}
         run: |
+          # The play lists every instance-relative path it wrote or removed, and only those are staged.
           . scripts/instance.sh
-          git -C "$PLATFORM_INSTANCE_DIR" add "$EDGE_SECRETS_DIR/ci-authkey.sops.yaml"
+          if [ -s "$RUNNER_TEMP/paths.txt" ]; then
+            while IFS= read -r p; do git -C "$PLATFORM_INSTANCE_DIR" add -A -- "$PLATFORM_INSTANCE_DIR/$p"; done < "$RUNNER_TEMP/paths.txt"
+          fi
           if git -C "$PLATFORM_INSTANCE_DIR" diff --cached --quiet; then echo "nothing to commit"; echo "changed=false" >> "$GITHUB_OUTPUT"; exit 0; fi
+          case "$IN_ACTION" in
+            mint-ci-key) msg="rotate tag:ci key" ;;
+            mint-key) msg="mint a tagged key" ;;
+            *) msg="pin a guest's host key" ;;
+          esac
           git -C "$PLATFORM_INSTANCE_DIR" -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
-            commit -m "chore(tailnet): rotate tag:ci key [run ${{ github.run_id }}]"
+            commit -m "chore(tailnet): $msg [run ${{ github.run_id }}]"
           echo "changed=true" >> "$GITHUB_OUTPUT"
-      - name: Push to ${{ github.ref_name }}
-        if: inputs.action == 'mint-ci-key' && steps.stage.outputs.changed == 'true'
+      - name: Push to main
+        if: steps.stage.outputs.changed == 'true'
         env:
           STATE_TOKEN: ${{ inputs.state_token_required && secrets.PUSH_TOKEN || '' }}
           STATE_TOKEN_REQUIRED: ${{ inputs.state_token_required }}
@@ -127,8 +201,7 @@ jobs:
             echo "::error::main only accepts PRs: set the PUSH_TOKEN secret (docs/runbooks/github-push-token.md in the platform repository)"
             exit 1
           fi
-          token="${STATE_TOKEN:-$WORKFLOW_TOKEN}"
-          git -C "$PLATFORM_INSTANCE_DIR" push "https://x-access-token:${token}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:${GITHUB_REF_NAME}"
+          GIT_TOKEN="${STATE_TOKEN:-$WORKFLOW_TOKEN}" scripts/push-rebase.sh main
       - name: The platform's tree is unchanged
         if: always()
         run: |

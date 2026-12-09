@@ -1,7 +1,8 @@
 # Letting workflows commit to main (push token)
 
 `main` only accepts pull requests (a repository ruleset). Three workflows must still commit state they generate:
-`init-secrets` (the SOPS files in `instance/secrets/`), `node-admin` → `mint-ci-key` (`instance/secrets/ci-authkey.sops.yaml`) and `deploy`
+`init-secrets` (the SOPS files in `instance/secrets/`), `node-admin` → `mint-ci-key` (`instance/secrets/ci-authkey.sops.yaml`),
+`mint-key` (the key file it names, pruned join files) and `pin-host-key` (`instance/inventory/known_hosts_guests`), and `deploy`
 (`generated.yml`, `known_hosts`, the rotated `instance/secrets/deploy-authkey.sops.yaml`). The built-in `GITHUB_TOKEN` cannot be put on a
 ruleset's bypass list, so they push with a fine-grained personal access token of the repository owner, who can. The error without
 it is `GH013: Changes must be made through a pull request`.
@@ -28,11 +29,13 @@ repository's three callers of the same names without `platform-` pass them `stat
 called workflow reads the environment secret `PUSH_TOKEN` by that fixed name, and pushes with the workflow token when
 `state_token_required` is false (a repository whose branch accepts that token).
 
-Each stages its files in the instance's repository (`git -C "$PLATFORM_INSTANCE_DIR"`); only if something changed does it `git push`
-to the branch it runs on, with the named token in the URL. The default `GITHUB_TOKEN` is read-only and the checkout does not
-keep it. A run with nothing to commit never pushes. If a token is named and the secret is empty, the run fails in its first step
-after the checkouts, before anything changes on the droplet or in a repository (`node-admin`: only for `mint-ci-key`), with a
-message pointing here; the push step repeats the check. `scripts/workflow-push-test.py` checks all of this in CI, including
+Each stages its files in the instance's repository (`git -C "$PLATFORM_INSTANCE_DIR"`); only if something changed does it push,
+with the named token in the URL, through `scripts/push-rebase.sh`: fetch, rebase onto what is there now, push, up to 4 tries. The
+pushers commit disjoint files, so a commit another run pushed meanwhile never makes a push fail; a conflict stops without pushing.
+`deploy` and `init-secrets` push to the branch they run on; `node-admin` checks out the newest `main` and pushes to it. The default
+`GITHUB_TOKEN` is read-only and the checkout does not keep it. A run with nothing to commit never pushes. If a token is named and the
+secret is empty, the run fails in its first step after the checkouts, before anything changes on the droplet or in a repository
+(`node-admin`: only for `mint-ci-key`, `mint-key` and `pin-host-key`), with a message pointing here; the push step repeats the check. `scripts/workflow-push-test.py` checks all of this in CI, including
 that `PUSH_TOKEN` is named only by `platform-deploy`, `platform-init-secrets` and `platform-node-admin`, and the callers pass it only with the `production` environment.
 
 ## The platform bump token

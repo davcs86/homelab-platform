@@ -148,7 +148,9 @@ class Callers(unittest.TestCase):
                 with self.subTest(called=name, job=job_name):
                     first, second = job["steps"][:2]
                     self.assertEqual(first["uses"], CHECKOUT)
-                    self.assertLessEqual(set(first.get("with", {})), {"persist-credentials"})
+                    newest = name == "platform-node-admin.yml"  # its jobs build on what earlier ones of a chain committed
+                    self.assertLessEqual(set(first.get("with", {})), {"persist-credentials", "ref"} if newest else {"persist-credentials"})
+                    self.assertEqual(first.get("with", {}).get("ref", "main"), "main")
                     self.assertEqual((second["uses"], second["with"]), (CHECKOUT, PLATFORM))
                     self.assertEqual([s.get("uses") for s in job["steps"]].count(CHECKOUT), 2)
                     self.assertEqual(job["defaults"], {"run": {"working-directory": "platform"}})

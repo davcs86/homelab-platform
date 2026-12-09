@@ -218,8 +218,7 @@ jobs:
             echo "::error::main only accepts PRs: set the PUSH_TOKEN secret (docs/runbooks/github-push-token.md in the platform repository)"
             exit 1
           fi
-          token="${STATE_TOKEN:-$WORKFLOW_TOKEN}"
-          git -C "$PLATFORM_INSTANCE_DIR" push "https://x-access-token:${token}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:${GITHUB_REF_NAME}"
+          GIT_TOKEN="${STATE_TOKEN:-$WORKFLOW_TOKEN}" scripts/push-rebase.sh "$GITHUB_REF_NAME"
       - name: The platform's tree is unchanged
         if: always()
         run: |

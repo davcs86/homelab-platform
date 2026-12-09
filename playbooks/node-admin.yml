@@ -9,12 +9,26 @@
   gather_facts: false
   vars:
     _hs: docker compose -f {{ edge_root }}/compose.yml exec -T headscale headscale
-    _actions: [list-devices, approve-device, set-tags, force-reauth, remove-device, mint-ci-key]
+    _actions: [list-devices, approve-device, set-tags, force-reauth, remove-device, mint-ci-key, mint-key, pin-host-key]
     _needs_device: [set-tags, force-reauth, remove-device]
+    # Ten minutes: a deploy may be restarting headscale.
+    _hs_retries: 20
+    _hs_delay: 30
     # Accepts the whole registration URL shown on the device, or just the ID.
     _auth_id: "{{ registration | default('') | regex_search('hskey-authreq-[A-Za-z0-9_-]{24}') or '' }}"
     _tags: >-
       {{ (tags | default('')).replace(' ', '').split(',') | select | map('regex_replace', '^(tag:)?', 'tag:') | list }}
+    _tag: "{{ tag | default('') | regex_replace('^(tag:)?', 'tag:') }}"
+    _expiry: "{{ expiry_hours | default('') | string }}"
+    _ci_key_too: "{{ action == 'mint-ci-key' or (action == 'mint-key' and also_ci_key | default(false) | bool) }}"
+    _recipients: >-
+      {{ (recipients | default('')).split(',') | map('trim') | select
+         | map('regex_replace', '^(\S+)\s+(\S+)(\s.*)?$', '\1 \2') | list }}
+    _registered: >-
+      {{ (skip_if_registered | default('')) | length > 0
+         and skip_if_registered in (_before.stdout | from_json | map(attribute='given_name')) }}
+    _host_key: "{{ (public_key | default('') | trim).split()[:2] | join(' ') }}"
+    _pruned_paths: "{{ _pruned.results | default([]) | selectattr('changed') | map(attribute='item') | list }}"
   tasks:
     - name: Check the inputs
       ansible.builtin.assert:
@@ -36,6 +50,26 @@
           msg: "set-tags needs 'tags', e.g. xstockstrat or xstockstrat,db"
         - ok: "{{ _tags | reject('match', '^tag:[a-z0-9-]+$') | list | length == 0 }}"
           msg: "tags may use only lowercase letters, digits and '-': got {{ _tags | join(', ') }}"
+        - ok: >-
+            {{ action != 'mint-key' or _tag is match('^tag:[a-z0-9-]+\Z') }}
+          msg: "mint-key needs 'tag': lowercase letters, digits and '-' (tag: prefix optional)"
+        - ok: >-
+            {{ action != 'mint-key' or _expiry is match('^[1-9][0-9]*\Z') }}
+          msg: "mint-key needs 'expiry_hours': a whole number of hours, at least 1"
+        - ok: >-
+            {{ action != 'mint-key' or (_recipients | length > 0
+               and _recipients | reject('match', '^ssh-ed25519 [A-Za-z0-9+/]+={0,2}\Z') | list | length == 0) }}
+          msg: "mint-key needs 'recipients': comma-separated ssh-ed25519 public keys"
+        - ok: >-
+            {{ action != 'mint-key' or path | default('')
+               is match('^secrets/([A-Za-z0-9_-][A-Za-z0-9._-]*/)*[A-Za-z0-9_-][A-Za-z0-9._-]*[.]sops[.]yaml\Z') }}
+          msg: "mint-key needs 'path': relative to the instance, under secrets/, ending in .sops.yaml"
+        - ok: "{{ action != 'pin-host-key' or host | default('') in groups['all'] }}"
+          msg: "pin-host-key needs 'host': a hostname of the inventory, which is its HostKeyAlias"
+        - ok: >-
+            {{ action != 'pin-host-key' or public_key | default('') | trim
+               is match('^ssh-ed25519 [A-Za-z0-9+/]+={0,2}( [^\n]*)?\Z') }}
+          msg: "pin-host-key needs 'public_key': one ssh-ed25519 public key line"
       loop_control:
         label: "{{ item.msg | truncate(60) }}"
 
@@ -43,6 +77,9 @@
       ansible.builtin.command: "{{ _hs }} nodes list -o json"
       register: _before
       changed_when: false
+      retries: "{{ _hs_retries }}"
+      delay: "{{ _hs_delay }}"
+      until: _before.rc == 0
 
     - name: Find the device
       when: action in _needs_device
@@ -66,26 +103,41 @@
       register: _approved
       when: action == 'approve-device'
       changed_when: true
+      retries: "{{ _hs_retries }}"
+      delay: "{{ _hs_delay }}"
+      until: _approved.rc == 0
 
     - name: Set tags
       ansible.builtin.command: >-
         {{ _hs }} nodes tag -i {{ (_approved.stdout | from_json).id if action == 'approve-device' else _target[0].id }}
         -t {{ _tags | join(',') }}
+      register: _tagged
       when: action == 'set-tags' or (action == 'approve-device' and _tags | length > 0)
       changed_when: true
+      retries: "{{ _hs_retries }}"
+      delay: "{{ _hs_delay }}"
+      until: _tagged.rc == 0
 
     - name: Force re-authentication (keeps the device record)
       ansible.builtin.command: "{{ _hs }} nodes expire -i {{ _target[0].id }}"
+      register: _expired
       when: action == 'force-reauth'
       changed_when: true
+      retries: "{{ _hs_retries }}"
+      delay: "{{ _hs_delay }}"
+      until: _expired.rc == 0
 
     - name: Remove the device (revokes its key immediately)
       ansible.builtin.command: "{{ _hs }} nodes delete -i {{ _target[0].id }} --force"
+      register: _removed
       when: action == 'remove-device'
       changed_when: true
+      retries: "{{ _hs_retries }}"
+      delay: "{{ _hs_delay }}"
+      until: _removed.rc == 0
 
     - name: Mint a reusable, ephemeral tag:ci key and encrypt it into the repo
-      when: action == 'mint-ci-key'
+      when: _ci_key_too
       block:
         - name: Mint
           ansible.builtin.command: >-
@@ -93,6 +145,9 @@
           register: _ci_key
           changed_when: true
           no_log: true
+          retries: "{{ _hs_retries }}"
+          delay: "{{ _hs_delay }}"
+          until: _ci_key.rc == 0
         - name: Encrypt
           community.sops.sops_encrypt:
             path: "{{ instance_secrets_dir }}/ci-authkey.sops.yaml"
@@ -104,10 +159,86 @@
           become: false
           no_log: true
 
+    - name: Mint a tagged key into path, encrypted to its recipients only
+      when: action == 'mint-key'
+      block:
+        - name: Find the join files (secrets/nodes/<site>/join/)
+          ansible.builtin.find:
+            paths: "{{ instance_secrets_dir }}/nodes"
+            patterns: "*.sops.yaml"
+            recurse: true
+          register: _found
+          when: (instance_secrets_dir ~ '/nodes') is directory
+          delegate_to: localhost
+          become: false
+
+        - name: Prune join files older than 24 h (by SOPS' lastmodified; a checkout's file times are the run's)
+          ansible.builtin.file:
+            path: "{{ item }}"
+            state: absent
+          loop: >-
+            {{ _found.files | default([]) | map(attribute='path')
+               | select('search', '/nodes/[^/]+/join/[^/]+[.]sops[.]yaml$') | sort }}
+          when: (lookup('ansible.builtin.file', item) | from_yaml).sops.lastmodified < _cutoff
+          register: _pruned
+          delegate_to: localhost
+          become: false
+          vars:
+            _cutoff: "{{ '%Y-%m-%dT%H:%M:%SZ' | strftime(now().timestamp() - 86400, utc=true) }}"
+
+        - name: Write the key unless its node is registered
+          when: not _registered
+          block:
+            - name: Mint the key
+              ansible.builtin.command: >-
+                {{ _hs }} preauthkeys create --tags {{ _tag }} --expiration {{ _expiry }}h
+                {{ '--reusable' if reusable | default(false) | bool else '' }}
+                {{ '--ephemeral' if ephemeral | default(false) | bool else '' }} -o json
+              register: _key
+              changed_when: true
+              no_log: true
+              retries: "{{ _hs_retries }}"
+              delay: "{{ _hs_delay }}"
+              until: _key.rc == 0
+
+            - name: Directory of the key file
+              ansible.builtin.file:
+                path: "{{ (instance_dir ~ '/' ~ path) | dirname }}"
+                state: directory
+                mode: "0755"
+              delegate_to: localhost
+              become: false
+
+            - name: Encrypt to the recipients only
+              community.sops.sops_encrypt:
+                path: "{{ instance_dir }}/{{ path }}"
+                age: "{{ _recipients }}"
+                content_yaml:
+                  tailscale_authkey: "{{ (_key.stdout | from_json).key }}"
+                force: true
+              delegate_to: localhost
+              become: false
+              no_log: true
+
+    - name: Pin the host key under its alias
+      ansible.builtin.lineinfile:
+        path: "{{ instance_inventory_dir }}/known_hosts_guests"
+        regexp: "^{{ host | regex_escape }} "
+        line: "{{ host }} {{ _host_key }}"
+        create: true
+        mode: "0644"
+      register: _pinned
+      when: action == 'pin-host-key'
+      delegate_to: localhost
+      become: false
+
     - name: Devices after
       ansible.builtin.command: "{{ _hs }} nodes list -o json"
       register: _after
       changed_when: false
+      retries: "{{ _hs_retries }}"
+      delay: "{{ _hs_delay }}"
+      until: _after.rc == 0
 
     - name: Build the summary
       ansible.builtin.set_fact:
@@ -132,11 +263,35 @@
               'set-tags': 'Tagged ' ~ _name ~ ': ' ~ _tags | join(' '),
               'force-reauth': _name ~ ' must log in again',
               'remove-device': 'Removed ' ~ _name,
-              'mint-ci-key': 'New tag:ci key committed to the instance (ci-authkey.sops.yaml, valid ' ~ (ci_key_hours | default(24)) ~ ' h)'}[action] }}
+              'mint-ci-key': 'New tag:ci key committed to the instance (ci-authkey.sops.yaml, valid ' ~ (ci_key_hours | default(24)) ~ ' h)',
+              'mint-key': ('No new key: skipped ' ~ path | default('') ~ ': ' ~ skip_if_registered | default('')
+                           ~ ' is already registered in headscale' if _registered
+                           else 'New ' ~ _tag ~ ' key in ' ~ path | default('') ~ ' (valid ' ~ _expiry ~ ' h, encrypted to '
+                           ~ _recipients | length ~ ' recipients)')
+                          ~ ('; new tag:ci key in ci-authkey.sops.yaml (valid ' ~ (ci_key_hours | default(24)) ~ ' h)' if _ci_key_too else '')
+                          ~ '; pruned ' ~ _pruned_paths | length ~ ' join file(s) older than 24 h',
+              'pin-host-key': ('Pinned ' if _pinned.changed | default(false) else 'Unchanged: ')
+                              ~ host | default('') ~ "'s host key in known_hosts_guests"}[action] }}
 
     - name: Show the summary
       ansible.builtin.debug:
         msg: "{{ _summary.splitlines() }}"
+
+    - name: Write the instance-relative paths this run wrote or removed, for the workflow's commit step
+      ansible.builtin.copy:
+        dest: "{{ paths_file }}"
+        content: "{% for p in _paths %}{{ p }}\n{% endfor %}"
+        mode: "0644"
+      delegate_to: localhost
+      become: false
+      when: paths_file is defined
+      vars:
+        _paths: >-
+          {{ (([instance_secrets_dir ~ '/ci-authkey.sops.yaml'] if _ci_key_too else [])
+              + ([instance_dir ~ '/' ~ path] if action == 'mint-key' and not _registered else [])
+              + _pruned_paths
+              + ([instance_inventory_dir ~ '/known_hosts_guests'] if action == 'pin-host-key' else []))
+             | map('relpath', instance_dir) | list }}
 
     - name: Write the summary for the workflow run page
       ansible.builtin.copy:

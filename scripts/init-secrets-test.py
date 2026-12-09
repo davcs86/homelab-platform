@@ -354,6 +354,39 @@ class InstanceLayout(unittest.TestCase):
             self.assertIn("creation rules", r.stderr)
 
 
+class CommitStep(unittest.TestCase):
+    """The workflow's commit step in a throwaway repository: the files init_secrets writes, and nothing else, are staged."""
+
+    def test_commit_stages_node_heartbeat(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            sh = lambda *a: subprocess.run(["git", "-C", str(d), *a], check=True, capture_output=True, text=True, env=child_env())  # noqa: E731
+            sh("init", "-q", "-b", "main")
+            (d / "platform/scripts").mkdir(parents=True)
+            shutil.copy(ROOT / "scripts/instance.sh", d / "platform/scripts/instance.sh")
+            (d / ".gitignore").write_text("/platform/\n")
+            secrets = instance.secrets_dir(d / "inst")
+            for rel in ("platform.sops.yaml", "nodes/pve/join/db.sops.yaml"):
+                (secrets / rel).parent.mkdir(parents=True, exist_ok=True)
+                (secrets / rel).write_text("old\n")
+            sh("add", "-A")
+            sh("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "base")
+            for rel in ("nodes/pve/heartbeat.sops.yaml", "nodes/pve2/heartbeat.sops.yaml", "nodes/pve/join/db.sops.yaml",
+                        "nodes/pve/join/app.sops.yaml", "nodes/pve/other.sops.yaml"):
+                (secrets / rel).parent.mkdir(parents=True, exist_ok=True)
+                (secrets / rel).write_text("new\n")
+            out = d / "out"
+            step = scratch_checkout.workflow_step("init-secrets", "Commit encrypted file")
+            r = subprocess.run(["bash", "-e", "-c", scratch_checkout.step_script(step)], cwd=d / "platform", capture_output=True, text=True,
+                               check=False, env=child_env({"PLATFORM_INSTANCE_DIR": str(d / "inst"), "GITHUB_OUTPUT": str(out), "FILL_MISSING": "false"}))
+            self.assertEqual((r.returncode, out.read_text()), (0, "changed=true\n"), r.stderr)
+            committed = sh("show", "--name-only", "--format=", "HEAD").stdout.split()
+            self.assertEqual(committed, [f"inst/secrets/nodes/{n}/heartbeat.sops.yaml" for n in ("pve", "pve2")])
+            left = sh("status", "--porcelain", "--", "inst").stdout.splitlines()
+            self.assertEqual(sorted(left), [" M inst/secrets/nodes/pve/join/db.sops.yaml", "?? inst/secrets/nodes/pve/join/app.sops.yaml",
+                                            "?? inst/secrets/nodes/pve/other.sops.yaml"])
+
+
 class TenantFiles(unittest.TestCase):
     """A tenant's own secrets live in its file under their short names; everything else stays flat in the core files."""
 

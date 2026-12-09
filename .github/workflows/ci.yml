@@ -126,6 +126,10 @@ jobs:
         env:
           SOPS_CALL_SITES_TEST_REQUIRE: "1"
         run: python3 scripts/sops-call-sites-test.py
+      - name: node-admin mint-key and pin-host-key on a throwaway instance (pinned sops, fake headscale); its retried tailnet join
+        env:
+          NODE_ADMIN_KEYS_TEST_REQUIRE: "1"
+        run: python3 scripts/node-admin-keys-test.py
       - name: check-instance on the example, its secrets decrypted with the committed test key
         run: scripts/check-instance.sh examples/instance --key examples/instance/secrets/test-age-key.txt --require-docker --require-key
 
