@@ -623,6 +623,15 @@ def _build_tenant(entry: dict, root: Path, vars: dict, links: dict, directory_li
         profile = s.get("profile")
         if profile and (s.get("addresses") or s.get("files")):
             raise fail(f"{where}: a profile service has no network and no secret files")
+        import_from = s.get("env", {}).get("IMPORT_FROM")
+        if import_from is not None:
+            legacy = s.get("volumes", {}).get("legacy")
+            if not isinstance(legacy, dict) or legacy["path"] != import_from:
+                raise fail(f"{where}: IMPORT_FROM {import_from} needs a read-only volume legacy mounted at {import_from}")
+            if "legacy" not in adopt:
+                raise fail(f"{where}: IMPORT_FROM needs adopt_volumes.legacy, the existing volume it imports")
+            if volume_names.get("data") == volume_names["legacy"]:
+                raise fail(f"{where}: IMPORT_FROM needs data and legacy to be different volumes; both are {volume_names['legacy']}")
         files = []
         for f in s.get("files", []):
             if f["secret"] not in secret_keys or declared[f["secret"].split(".")[0]].get("type") == "object":
@@ -654,7 +663,8 @@ def _build_tenant(entry: dict, root: Path, vars: dict, links: dict, directory_li
         refs[f"service.{skey}.host"] = f"{name}-{skey}"
         services.append({
             "key": skey, "name": f"{name}-{skey}", "image": images[s["image"]], "env": dict(s.get("env", {})), "files": files,
-            "volumes": [{"key": k, "name": volume_names[k], "target": t} for k, t in s.get("volumes", {}).items()],
+            "volumes": [{"key": k, "name": volume_names[k], "target": t if isinstance(t, str) else t["path"],
+                         "read_only": not isinstance(t, str)} for k, t in s.get("volumes", {}).items()],
             "ports": [{"host_port": r["host_port"], "container_port": r["container_port"]} for r in routes if r["service"] == skey],
             "depends_on": [f"{name}-{d}" for d in s.get("depends_on", [])], "mem_limit": s["mem_limit"],
             "stop_grace_period": s.get("stop_grace_period"), "healthcheck": s.get("healthcheck"),

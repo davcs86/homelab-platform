@@ -84,6 +84,7 @@
     "tenant_name": {"type": "string", "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$", "maxLength": 32},
     "role": {"type": "string", "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$", "maxLength": 32},
     "key": {"type": "string", "pattern": "^[a-z][a-z0-9_-]*$", "maxLength": 32},
+    "volume_path": {"type": "string", "pattern": "^(/[A-Za-z0-9._-]+)+$"},
     "secret_name": {"type": "string", "pattern": "^[a-z][a-z0-9_]*$", "maxLength": 48},
     "port": {"type": "integer", "minimum": 1, "maximum": 65535},
     "uid": {"type": "integer", "minimum": 1},
@@ -297,7 +298,11 @@
         "volumes": {
           "type": "object",
           "propertyNames": {"$ref": "#/$defs/key"},
-          "additionalProperties": {"type": "string", "pattern": "^(/[A-Za-z0-9._-]+)+$"}
+          "additionalProperties": {"oneOf": [
+            {"$ref": "#/$defs/volume_path"},
+            {"type": "object", "additionalProperties": false, "required": ["path", "read_only"],
+             "properties": {"path": {"$ref": "#/$defs/volume_path"}, "read_only": {"const": true}}}
+          ]}
         },
         "depends_on": {"type": "array", "items": {"$ref": "#/$defs/key"}, "uniqueItems": true},
         "mem_limit": {"type": "string", "pattern": "^[0-9]+[kmg]$"},

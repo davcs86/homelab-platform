@@ -7,39 +7,42 @@ Archives (`edge-<UTC>.tar.age`) are on the backup host and in `/var/backups/edge
 On the edge: `docker compose -f /opt/edge/compose.yml stop headscale`, copy `db.sqlite` and both keys into
 `/var/lib/docker/volumes/edge_headscale-data/_data/`, start headscale. The noise key is what lets existing clients
 reconnect without re-registering. Each backup run (twice a day) already restores its archive into a network-less scratch
-headscale and compares nodes and noise key with production, and checks the archived happybabytracker, Authelia, lldap and
-commsgun databases with `PRAGMA integrity_check`; a failure alerts via ntfy.
+headscale and compares nodes and noise key with production, and checks every archived database (Authelia's,
+lldap's and each tenant's `backup` entries) with `PRAGMA integrity_check`; a failure alerts via ntfy.
 
-## Restore happybabytracker
+## Restore a tenant's database
 
-Decrypt the same archive with the **offline** key (`age -d -i backup edge-….tar.age | tar -x`): the database is
-`happybabytracker/happybabytracker.db`. On a rebuilt edge, deploy first: it creates the volume `edge_happybabytracker-data`
-(empty) and starts the app on it. Copy the database to `david_admin`'s home on the edge, then run there:
+A tenant's runbook in the instance (`instance/docs/runbooks/<tenant>.md`, § Restore) gives the values below: the
+compose file `C`, the services to stop `S` (UI first), the volume `VOL`, the database file `DB`, and the health URL `H`.
+Read them there, not from memory: a tenant's cutover changes its volume. Decrypt the archive with the **offline** key
+(`age -d -i backup edge-….tar.age | tar -x`): the database is `<tenant>/<DB>`. On a rebuilt edge, deploy first: it
+creates the volume (empty) and starts the tenant on it. Copy the database to `david_admin`'s home on the edge, set the
+values, then run there:
 
 ```sh
-sudo docker compose -f /opt/edge/tenants/happybabytracker/compose.yml stop happybabytracker-ui happybabytracker-api
-V=/var/lib/docker/volumes/edge_happybabytracker-data/_data
-for f in happybabytracker.db happybabytracker.db-wal happybabytracker.db-shm; do
+sudo docker compose -f "$C" stop $S
+V=/var/lib/docker/volumes/$VOL/_data
+for f in "$DB" "$DB-wal" "$DB-shm"; do
   if sudo test -e "$V/$f"; then sudo mv "$V/$f" "$V/$f.pre-restore"; fi
 done
-sudo cp ./happybabytracker.db "$V"/
-sudo chown 10001:10001 "$V"/happybabytracker.db
-sudo docker compose -f /opt/edge/tenants/happybabytracker/compose.yml start happybabytracker-api happybabytracker-ui
-curl -fsS http://127.0.0.1:9212/healthz/api
+sudo cp "./$DB" "$V"/
+sudo chown 10001:10001 "$V/$DB"
+sudo docker compose -f "$C" start $(printf '%s\n' $S | tac)
+curl -fsS "$H"
 ```
 
 The three old files are moved aside together, not deleted: the `-wal` and `-shm` belong to the database being replaced and,
-renamed to `*.pre-restore`, the API no longer sees them beside the restored file. To undo the restore, stop both containers,
+renamed to `*.pre-restore`, the API no longer sees them beside the restored file. To undo the restore, stop the services,
 `mv` any of the three `*.pre-restore` files that exist (the `-wal` and `-shm` copies often do not) back over their names, and
 start them again:
 
 ```sh
-sudo docker compose -f /opt/edge/tenants/happybabytracker/compose.yml stop happybabytracker-ui happybabytracker-api
-sudo rm -f "$V"/happybabytracker.db-wal "$V"/happybabytracker.db-shm
-for f in happybabytracker.db happybabytracker.db-wal happybabytracker.db-shm; do
+sudo docker compose -f "$C" stop $S
+sudo rm -f "$V/$DB-wal" "$V/$DB-shm"
+for f in "$DB" "$DB-wal" "$DB-shm"; do
   if sudo test -e "$V/$f.pre-restore"; then sudo mv "$V/$f.pre-restore" "$V/$f"; fi
 done
-sudo docker compose -f /opt/edge/tenants/happybabytracker/compose.yml start happybabytracker-api happybabytracker-ui
+sudo docker compose -f "$C" start $(printf '%s\n' $S | tac)
 ```
 
 Once the health check passes and you can sign in, remove them (only then; they are the only copy of anything
@@ -52,28 +55,21 @@ sudo sh -c 'rm -f "${1:?}"/*.pre-restore' sh "$V"
 Run that cleanup before restoring a second time: otherwise the `mv` overwrites the earlier `*.pre-restore` files, which are the
 only copy of anything written since the archive.
 
-The `chown` is needed because the API runs as uid 10001 and cannot open a file that belongs to root. The `curl` prints the
-API's health through the UI's host port (retry after a few seconds if the API is still starting). The restored copy is as old
-as the archive: parents created and passwords changed since then are lost.
+The `chown` is needed because the API runs as uid 10001 and cannot open a file that belongs to root. Retry the `curl` after a
+few seconds if the API is still starting. The restored copy is as old as the archive: anything written since is lost.
 
-Last, remove the decrypted database (it is health data) from the edge, where you ran the commands above in `david_admin`'s
-home, and from your workstation (delete what `tar -x` extracted there, `happybabytracker/` included):
+Last, remove the decrypted database from the edge, where you ran the commands above in `david_admin`'s home, and from your
+workstation (delete what `tar -x` extracted there, the tenant's directory included): it may hold personal data and credentials.
 
-```sh
-rm -f ./happybabytracker.db
-```
+## Restore Authelia or lldap
 
-## Restore Authelia, lldap or commsgun
-
-The same archive holds `authelia/db.sqlite3`, `lldap/users.db` and `commsgun/commsgun.db`. Decrypt it with the **offline**
-key, copy the one file you restore to `david_admin`'s home on the edge, set the three values from its row, and run the
-happybabytracker steps' shape:
+The same archive holds `authelia/db.sqlite3` and `lldap/users.db`. Decrypt it with the **offline** key, copy the one file
+you restore to `david_admin`'s home on the edge, set the three values from its row, and run the tenant steps' shape:
 
 | Restore | `S` (services to stop) | `VOL` | `DB` |
 |---|---|---|---|
 | Authelia | `authelia` | `edge_authelia-data` | `db.sqlite3` |
 | lldap | `authelia lldap` (Authelia too, so it serves only after the reconcile) | `edge_lldap-data` | `users.db` |
-| commsgun | `commsgun-ui commsgun-api` | `edge_commsgun-data` | `commsgun.db` |
 
 ```sh
 S='authelia lldap' VOL=edge_lldap-data DB=users.db   # the lldap row, for example
@@ -86,16 +82,14 @@ sudo cp "./$DB" "$V"/
 sudo chown 10001:10001 "$V/$DB"
 ```
 
-- **Authelia or lldap:** do not `start` them; run **deploy** (`tailnet`). It starts lldap, runs the ensure and the `sub`
-  reconcile (an identifier the restored Authelia copy lacks comes back from lldap; a `sub` the restored lldap copy lacks
-  comes back from Authelia), and only then "Start the stack" starts Authelia, so it never serves before the reconcile. A
-  mismatch stops the deploy: `instance/docs/runbooks/sso.md` § 9.5.
-- **commsgun:** `sudo docker compose -f /opt/edge/tenants/commsgun/compose.yml start commsgun-api commsgun-ui`.
+Do not `start` them; run **deploy** (`tailnet`). It starts lldap, runs the ensure and the `sub` reconcile (an identifier
+the restored Authelia copy lacks comes back from lldap; a `sub` the restored lldap copy lacks comes back from Authelia),
+and only then "Start the stack" starts Authelia, so it never serves before the reconcile. A mismatch stops the deploy:
+`instance/docs/runbooks/sso.md` § 9.5.
 
 The restored copy is as old as the archive: Authelia loses second factors enrolled and refresh tokens issued since then,
-lldap loses people and password changes, commsgun the messages queued. Undo and clean up the `*.pre-restore` files as in
-§ Restore happybabytracker, with these `V` and `DB` (for Authelia or lldap, deploy instead of `start`), and delete the
-decrypted file from the edge and your workstation: it holds credentials.
+lldap loses people and password changes. Undo and clean up the `*.pre-restore` files as in § Restore a tenant's database
+(deploy instead of `start`), and delete the decrypted file from the edge and your workstation: it holds credentials.
 
 ## Stack missing after a reboot
 

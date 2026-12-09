@@ -29,7 +29,7 @@ services:
 {% if s.volumes or s.files %}
     volumes:
 {% for v in s.volumes %}
-      - {{ v.key }}:{{ v.target }}
+      - {{ v.key }}:{{ v.target }}{{ ':ro' if v.read_only else '' }}
 {% endfor %}
 {% for f in s.files %}
       - ./{{ f.source }}:{{ f.path }}:ro
