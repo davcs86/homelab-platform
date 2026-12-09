@@ -43,6 +43,11 @@ def _overlay(text):
 # The examples differ in the switch and the trimmed one holds no CN: each fill states both.
 REPO_ON = _overlay("edge_monitors: []\npgbackrest_repo_enabled: true\npgbackrest_client_cn: db-pgbackrest\npgbackrest_edge_client_cn: edge-pgbackrest\n")
 REPO_OFF = _overlay("edge_monitors: []\npgbackrest_repo_enabled: false\n")
+# A node's heartbeat: its token belongs in that node's own file.
+NODE_BEAT = {"name": "example-heartbeat", "group": "home", "kind": "heartbeat", "key": "gatus_heartbeat_pve_token",
+             "env": "HEARTBEAT_PVE_TOKEN", "interval": "3m", "site": "example"}
+NODE_ON = _overlay(yaml.safe_dump({"edge_monitors": [NODE_BEAT], "pgbackrest_repo_enabled": False}))
+NODE_FILE = "nodes/example/heartbeat.sops.yaml"
 OFF_VARS = {**init_secrets.VARS, "edge_monitors": [], "pgbackrest_repo_enabled": False}
 INVENTORY_KEYS = core_secret_keys.inventory_keys(init_secrets.VARS, init_secrets.HOSTS)
 DB_WORKLOAD_KEYS = INVENTORY_KEYS["db_workloads"]
@@ -112,8 +117,12 @@ class FillMissing(unittest.TestCase):
     def snapshot(self):
         return {name: (self.tmp / self.dir / name).read_bytes() for name in self.files()}
 
-    def fill(self, repo_on=False):
-        env = tenant_test_vars.instance_env({"SOPS_AGE_SSH_PRIVATE_KEY_FILE": self.env["SOPS_AGE_SSH_PRIVATE_KEY_FILE"], **(REPO_ON if repo_on else REPO_OFF)})
+    def decrypt(self, name):
+        return yaml.safe_load(self.sops("decrypt", "--output-type", "yaml", f"{self.dir}/{name}"))
+
+    def fill(self, repo_on=False, overlay=None):
+        overlay = overlay or (REPO_ON if repo_on else REPO_OFF)
+        env = tenant_test_vars.instance_env({"SOPS_AGE_SSH_PRIVATE_KEY_FILE": self.env["SOPS_AGE_SSH_PRIVATE_KEY_FILE"], **overlay})
         return subprocess.run([sys.executable, str(SCRIPT), "--fill-missing", self.dir], cwd=self.tmp, env=env, capture_output=True, text=True, check=False)
 
     def test_adds_only_the_missing_token_and_changes_nothing_else(self):
@@ -279,6 +288,37 @@ class FillMissing(unittest.TestCase):
         self.assertEqual({k: v for k, v in self.read().items() if k in before}, before)
         self.assertTrue(all(init_secrets.owner_file(k) == "home.sops.yaml" for k in held))
         self.assertIn("internal_api_token", decrypt("tenants/ok.sops.yaml"))
+
+    def test_node_heartbeat_moves_value(self):
+        self.write({**OLD, "gatus_heartbeat_pve_token": "pve-OLD"})  # in home.sops.yaml, where it lived before nodes
+        self.assertEqual(self.fill().returncode, 0)
+        before, files = {n: self.decrypt(n) for n in self.files()}, self.snapshot()
+        self.assertEqual(before["home.sops.yaml"]["gatus_heartbeat_pve_token"], "pve-OLD")
+        r = self.fill(overlay=NODE_ON)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.files(), sorted([*files, NODE_FILE]))
+        self.assertEqual(self.decrypt(NODE_FILE), {"gatus_heartbeat_pve_token": "pve-OLD"})
+        self.assertEqual(self.decrypt("home.sops.yaml"), {k: v for k, v in before["home.sops.yaml"].items() if k != "gatus_heartbeat_pve_token"})
+        self.assertEqual({n: b for n, b in self.snapshot().items() if n not in ("home.sops.yaml", NODE_FILE)},
+                         {n: b for n, b in files.items() if n != "home.sops.yaml"})  # every other file untouched
+        self.assertIn(f"moved gatus_heartbeat_pve_token from home.sops.yaml to {NODE_FILE}", r.stdout)
+        self.assertNotIn("pve-OLD", r.stdout + r.stderr)
+        files = self.snapshot()
+        r = self.fill(overlay=NODE_ON)
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, "nothing to add"))
+        self.assertEqual(self.snapshot(), files)
+
+    def test_fresh_instance_writes_node_heartbeat(self):
+        env = tenant_test_vars.instance_env({"SOPS_AGE_SSH_PRIVATE_KEY_FILE": self.env["SOPS_AGE_SSH_PRIVATE_KEY_FILE"], **NODE_ON, **OPERATOR_ENV})
+        r = subprocess.run([sys.executable, str(SCRIPT), "edge.ts.example.test", self.dir], cwd=self.tmp, env=env,
+                           capture_output=True, text=True, check=False)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        node = self.decrypt(NODE_FILE)
+        self.assertEqual(list(node), ["gatus_heartbeat_pve_token"])
+        self.assertRegex(node["gatus_heartbeat_pve_token"], r"^[A-Za-z0-9_-]{43}$")
+        self.assertNotIn("gatus_heartbeat_pve_token", self.decrypt("home.sops.yaml"))
+        self.assertNotIn("gatus_heartbeat_pve_token", self.decrypt("platform.sops.yaml"))
+        self.assertIn(f"{NODE_FILE} 1", r.stdout)
 
     def test_a_file_sops_cannot_decrypt_fails_without_writing(self):
         self.write(OLD)

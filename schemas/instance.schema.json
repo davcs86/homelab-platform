@@ -228,6 +228,9 @@
     "reboot_schedule": {
       "type": "string"
     },
+    "sops_owner_recipient": {
+      "type": "string"
+    },
     "ssh_public_allow_cidrs": {
       "type": "array"
     },

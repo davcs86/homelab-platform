@@ -244,7 +244,9 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
   `headscale_users`. The ntfy password is `NTFY_ADMIN_PASSWORD` / `ntfy_admin_password_bcrypt` (the SOPS split renamed the old per-person key).
 - **The core's secrets are one SOPS file an owner** (stage 3, task 5). `init_secrets.py` places each key by `OWNER_OF`
   (`db_role_*`, `db_tls_*`, `app_gate_*` and the pve and db heartbeat tokens: `home.sops.yaml`; the rest: `platform.sops.yaml`),
-  and `roles/secrets_load` merges the two into `edge_secrets`; a missing `platform.sops.yaml` stops the play. The one-time
+  and `roles/secrets_load` merges the two into `edge_secrets`; a missing `platform.sops.yaml` stops the play. Since stage 6 a
+  heartbeat with a `site` keeps its token in `nodes/<site>/heartbeat.sops.yaml` (`--fill-missing` moves it out of
+  `home.sops.yaml` unchanged), which `site.yml` merges into `edge_secrets` too. The one-time
   `split` mode that divided the old single `edge.sops.yaml` (part 1) and the fallback to the old ntfy key name went in part 3,
   once every instance had run it: an instance still on the old file splits with platform v0.2.1 first.
 - **A tenant's own secrets live in `secrets/tenants/<name>.sops.yaml`** (stage 3, task 5, part 2). The file holds the keys of the

@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# One ntfy message per tag:ci-* tag whose newest reusable pre-auth key expires within 14 days; silent otherwise.
+set -euo pipefail
+now="$(date +%s)"
+keys="$(docker compose -f {{ edge_root }}/compose.yml exec -T headscale headscale preauthkeys list -o json)"
+jq -r --argjson now "$now" --argjson warn $((14 * 86400)) '
+  [.[] | select(.reusable == true and (.expiration.seconds // 0) > $now)
+       | {e: .expiration.seconds, t: (.acl_tags // [])[]} | select(.t | startswith("tag:ci-"))]
+  | group_by(.t)[] | max_by(.e) | select(.e - $now < $warn) | "\(.t) \(.e)"' <<<"$keys" |
+  while read -r tag expiry; do
+    /usr/local/sbin/edge-notify "edge: the ${tag} key expires soon" \
+      "The reusable pre-auth key of ${tag} expires on $(date -u -d "@${expiry}" +%F); run node-admin mint-key to rotate it"
+  done

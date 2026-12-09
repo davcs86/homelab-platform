@@ -1,0 +1,10 @@
+---
+# Laid over a copy of examples/instance: one node, "example". Stand-in recipients, never keys (history-scan.sh admits
+# none outside examples/instance): the checks compare them as text, and nothing is encrypted with this file.
+creation_rules:
+  - path_regex: secrets/nodes/example/heartbeat\.sops\.yaml$
+    age: fixture-owner, fixture-node-example, fixture-production
+  - path_regex: secrets/nodes/example/.*\.sops\.yaml$
+    age: fixture-owner, fixture-node-example
+  - path_regex: secrets/.*\.sops\.yaml$
+    age: fixture-owner, fixture-production

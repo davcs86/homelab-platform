@@ -4,24 +4,40 @@
 - name: Which SOPS files the instance holds
   ansible.builtin.stat:
     path: "{{ instance_secrets_dir }}/{{ item }}"
-  loop: [platform.sops.yaml, home.sops.yaml]
+  loop: "{{ secrets_load_files }}"
   register: _secret_files
   delegate_to: localhost
   become: false
+
+- name: The core's files, or exactly the ones asked for
+  ansible.builtin.set_fact:
+    _secrets_load_core: "{{ secrets_load_files == ['platform.sops.yaml', 'home.sops.yaml'] }}"
 
 - name: The platform's SOPS file exists
   ansible.builtin.assert:
     that: _secret_files.results[0].stat.exists
     fail_msg: "{{ instance_secrets_dir }} holds no platform.sops.yaml: run init-secrets"
+  when: _secrets_load_core
+  delegate_to: localhost
+  become: false
+
+- name: Every SOPS file asked for exists
+  ansible.builtin.assert:
+    that: _missing | length == 0
+    fail_msg: "{{ instance_secrets_dir }} holds no {{ _missing | join(', ') }}"
+  vars:
+    _missing: "{{ _secret_files.results | rejectattr('stat.exists') | map(attribute='item') | list }}"
+  when: not _secrets_load_core
   delegate_to: localhost
   become: false
 
 - name: Load the core's secrets
   community.sops.load_vars:
     file: "{{ item.stat.path }}"
-    name: "_secrets_{{ item.item | regex_replace('[.].*$', '') }}"
+    name: "_secrets_{{ idx }}"
   loop: "{{ _secret_files.results | selectattr('stat.exists') | list }}"
   loop_control:
+    index_var: idx
     label: "{{ item.item }}"
   delegate_to: localhost
   become: false
@@ -29,7 +45,9 @@
 
 - name: Merge them
   ansible.builtin.set_fact:
-    edge_secrets: "{{ [_secrets_platform, _secrets_home | default({})] | combine }}"
+    edge_secrets: "{{ query('ansible.builtin.vars', *_vars) | combine }}"
+  vars:
+    _vars: "{{ range(_secret_files.results | selectattr('stat.exists') | list | length) | map('string') | map('regex_replace', '^', '_secrets_') | list }}"
   delegate_to: localhost
   become: false
   no_log: true
@@ -39,6 +57,7 @@
     paths: "{{ instance_secrets_dir }}/tenants"
     patterns: "*.sops.yaml"
   register: _tenant_files
+  when: _secrets_load_core
   delegate_to: localhost
   become: false
 
@@ -50,6 +69,7 @@
   loop_control:
     index_var: idx
     label: "{{ item.path | basename }}"
+  when: _secrets_load_core
   delegate_to: localhost
   become: false
   no_log: true
@@ -60,6 +80,7 @@
   vars:
     _names: "{{ _tenant_files.files | map(attribute='path') | map('basename') | map('regex_replace', '[.].*$', '') | list }}"
     _vars: "{{ range(_names | length) | map('string') | map('regex_replace', '^', '_tenant_secrets_') | list }}"
+  when: _secrets_load_core
   delegate_to: localhost
   become: false
   no_log: true

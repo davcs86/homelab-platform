@@ -18,7 +18,10 @@ itself or with the code, never with a literal value, and prints key names and co
                                            naming the tenant
   check_instance.py callers [<dir>]        the caller workflows in <dir> (default: the instance's .github/workflows) all
                                            name one platform commit; exit 1 naming the files
-                                           and the commits, 3 when the directory holds no caller"""
+                                           and the commits, 3 when the directory holds no caller
+  check_instance.py nodes                  each node's SOPS rules (its key and the owner's; its heartbeat file also
+                                           production's), the recipients of every file under secrets/nodes/, and its two
+                                           policy tags; exit 1 naming the rule, file or tag"""
 import json
 import os
 import re
@@ -31,6 +34,7 @@ from pathlib import Path
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import hujson2json  # noqa: E402
 import init_secrets  # noqa: E402
 import instance  # noqa: E402
 import tenant_model  # noqa: E402
@@ -318,8 +322,86 @@ def callers(directory=None):
     print(summary)
 
 
+NODE_SITE = re.compile(r"secrets/nodes/([a-z0-9][a-z0-9-]*)/")  # a rule's site, as the rules for one node spell it
+
+
+def recipients(value) -> set:
+    """Recipients as a rule's comma-separated `age` or a file's `sops.age` list gives them; an ssh key without its comment."""
+    items = value.split(",") if isinstance(value, str) else (value or [])
+    return {" ".join(str(i).split()[:2]) for i in items if str(i).strip()}
+
+
+def node_problems(inst):
+    """Each node <x> (a secrets/nodes/<x>/ rule or directory): its rules, its files' recipients and its policy tags."""
+    config = instance.sops_config(inst)
+    rules = (yaml.safe_load(config.read_text()) or {}).get("creation_rules") or []
+    base, nodes = instance.secrets_dir(Path()), instance.secrets_dir(inst) / "nodes"
+    sites = {m[1] for r in rules if (m := NODE_SITE.search(str(r.get("path_regex") or "")))}
+    sites |= {d.name for d in nodes.iterdir() if d.is_dir()} if nodes.is_dir() else set()
+    if not sites and not any(f"{base}/nodes/" in str(r.get("path_regex") or "") for r in rules):
+        return [], 0
+
+    def rule(path):  # the first rule whose path_regex matches, as sops picks it
+        for i, r in enumerate(rules):
+            if re.search(str(r.get("path_regex") or ""), path):
+                return f"{config.name} rule {i + 1} (path_regex {r.get('path_regex')!r})", recipients(r.get("age"))
+        return f"{config.name} (no rule)", set()
+
+    v = tenant_model.load_vars(*(f for f in instance.edge_vars_files(inst) if f.is_file()))
+    if not v.get("sops_owner_recipient"):
+        return [f"sops_owner_recipient: required once {config.name} has a rule for {base}/nodes/ or the instance a node's directory"], len(sites)
+    owner = " ".join(str(v["sops_owner_recipient"]).split()[:2])
+    default, default_keys = rule(str(base / init_secrets.PLATFORM_FILE))
+    production = default_keys - {owner}
+    problems = [] if len(production) == 1 else [f"{default}: the default rule lists {len(production)} keys besides the owner's; one, production's, is expected"]
+    node_key, scope = {}, {}
+    for x in sorted(sites):
+        scope[x] = [str(base / f"nodes/{x}/ci-authkey.sops.yaml"), str(base / init_secrets.NODE_HEARTBEAT_FILE.format(site=x))]
+        (where, keys), (hb_where, hb_keys) = rule(scope[x][0]), rule(scope[x][1])
+        if owner not in keys or len(keys - {owner}) != 1:
+            problems.append(f"{where}: the rule for {base}/nodes/{x}/ lists {len(keys - {owner})} keys besides the owner's"
+                            f"{'' if owner in keys else ', and not the owner'}; exactly the owner's and the node's are expected")
+            continue
+        node_key[x] = next(iter(keys - {owner}))
+        if hb_keys != {owner, node_key[x]} | production:
+            problems.append(f"{hb_where}: the rule for {scope[x][1]} must list exactly the owner's, the node's and production's keys")
+    for x, k in node_key.items():
+        if k in default_keys:
+            problems.append(f"{default}: the default rule lists node {x}'s key")
+        problems += [f"{rule(p)[0]}: node {x}'s key is in a rule for {base}/nodes/{y}/"
+                     for y in sorted(sites - {x}) for p in scope[y] if k in rule(p)[1]]
+    for f in sorted(nodes.rglob("*.sops.yaml")) if nodes.is_dir() else []:
+        rel = str(f.relative_to(inst))
+        try:
+            meta = (yaml.safe_load(f.read_text()) or {}).get("sops")
+        except (yaml.YAMLError, AttributeError):
+            meta = None
+        if not isinstance(meta, dict):
+            problems.append(f"{rel}: not SOPS-encrypted")
+            continue
+        where, keys = rule(rel)
+        got = recipients([a.get("recipient") for a in meta.get("age") or [] if isinstance(a, dict)])
+        if got != keys:
+            problems.append(f"{rel}: encrypted to {len(got - keys)} keys {where} does not list and missing {len(keys - got)} it lists")
+    policy = instance.policy_file(inst)
+    tags = set(json.loads(hujson2json.strip(policy.read_text())).get("tagOwners") or {})
+    for x in sorted(sites):
+        missing = [t for t in (f"tag:{x}", f"tag:ci-{x}") if t not in tags]
+        if missing:
+            problems.append(f"{policy.name}: tagOwners lacks {', '.join(missing)} for node {x}")
+    return problems, len(sites)
+
+
+def nodes():
+    problems, n = node_problems(instance.instance_dir())
+    for p in problems:
+        print(p)
+    print(f"nodes: {n} checked; {len(problems)} problems")
+    sys.exit(1 if problems else 0)
+
+
 if __name__ == "__main__":
     cmd, *args = sys.argv[1:] or ["help"]
     {"fakes": lambda: fakes(*args), "secrets": lambda: secrets(*args), "rules": lambda: rules(*args), "start-images": lambda: start_images(*args),
-     "tenants": tenants, "callers": lambda: callers(*args)}.get(
+     "tenants": tenants, "callers": lambda: callers(*args), "nodes": nodes}.get(
         cmd, lambda: sys.exit(__doc__))()

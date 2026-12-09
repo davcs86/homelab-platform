@@ -28,9 +28,10 @@ def secrets_dir(inst: Path | None = None) -> Path:
 
 
 def secret_files(inst: Path | None = None) -> list[Path]:
-    """The core's SOPS files: platform.sops.yaml, and home.sops.yaml when the instance has one."""
+    """The core's SOPS files: platform.sops.yaml, home.sops.yaml when the instance has one, and each node's heartbeat file
+    (secrets/nodes/<site>/heartbeat.sops.yaml), which the edge loads beside them."""
     d = secrets_dir(inst)
-    return [d / "platform.sops.yaml"] + [f for f in (d / "home.sops.yaml",) if f.is_file()]
+    return [d / "platform.sops.yaml"] + [f for f in (d / "home.sops.yaml",) if f.is_file()] + sorted(d.glob("nodes/*/heartbeat.sops.yaml"))
 
 
 def tenant_secret_files(inst: Path | None = None) -> dict[str, Path]:

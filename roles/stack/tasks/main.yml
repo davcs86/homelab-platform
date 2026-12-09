@@ -635,6 +635,33 @@
   when: ansible_check_mode
   changed_when: true
 
+- name: Headscale key expiry check and its daily timer
+  ansible.builtin.template:
+    src: "headscale-key-expiry.{{ item.ext }}.j2"
+    dest: "{{ item.dest }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - {ext: sh, dest: /usr/local/sbin/headscale-key-expiry, mode: "0750"}
+    - {ext: service, dest: /etc/systemd/system/headscale-key-expiry.service, mode: "0644"}
+    - {ext: timer, dest: /etc/systemd/system/headscale-key-expiry.timer, mode: "0644"}
+  loop_control:
+    label: "{{ item.dest }}"
+  register: _key_expiry_units
+
+- name: Enable the key expiry timer
+  ansible.builtin.systemd_service:
+    name: headscale-key-expiry.timer
+    enabled: true
+    state: started
+    daemon_reload: true
+
+- name: Restart the key expiry timer when its unit changed
+  ansible.builtin.systemd_service:
+    name: headscale-key-expiry.timer
+    state: restarted
+    daemon_reload: true
+  when: _key_expiry_units.results | selectattr('item.ext', 'equalto', 'timer') | map(attribute='changed') | first
+
 # public_names: needs DNS and a CA for the public names; the core-start test (scripts/tenant-stack-test.py) skips it.
 - name: Publicly trusted certificates for every site, with ACME diagnostics on failure
   tags: [public_names]

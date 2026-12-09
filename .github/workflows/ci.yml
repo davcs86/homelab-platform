@@ -95,6 +95,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - name: Headscale policy parses, and its tests block passes against fake tagged nodes
         run: scripts/policy-test.sh
+      - name: A node's tags (scripts/tests/fixtures/node) - its CI tag reaches its host's SSH port and nothing else
+        run: |
+          policy="$(PLATFORM_INSTANCE_DIR=scripts/tests/fixtures/node; . scripts/instance.sh; echo "$EDGE_POLICY_FILE")"
+          scripts/policy-test.sh "$policy"
 
   tools:
     runs-on: ubuntu-24.04

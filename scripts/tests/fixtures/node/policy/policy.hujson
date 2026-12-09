@@ -1,0 +1,30 @@
+// The example's policy with one node, "example": its host's tag and its CI tag, which reaches only the host's SSH port.
+{
+  "groups": {
+    "group:admins": ["ops_admin@"],
+    "group:members": ["member@"],
+  },
+
+  "tagOwners": {
+    "tag:edge":       ["group:admins"],
+    "tag:ci":         ["group:admins"],
+    "tag:deploy":     ["group:admins"],
+    "tag:example":    ["group:admins"],
+    "tag:ci-example": ["group:admins"],
+  },
+
+  "grants": [
+    {"src": ["group:admins"], "dst": ["*"], "ip": ["*"]},
+    {"src": ["group:members"], "dst": ["tag:edge"], "ip": ["tcp:443"]},
+    {"src": ["tag:deploy"], "dst": ["tag:edge"], "ip": ["tcp:22"]},
+    {"src": ["tag:ci-example"], "dst": ["tag:example"], "ip": ["tcp:22"]},
+  ],
+
+  "tests": [
+    {"src": "tag:deploy",     "accept": ["tag:edge:22"], "deny": ["tag:edge:443", "tag:example:22"]},
+    {"src": "member@",        "accept": ["tag:edge:443"], "deny": ["tag:edge:22", "tag:example:22"]},
+    {"src": "ops_admin@",     "accept": ["tag:edge:22", "tag:example:22"]},
+    {"src": "tag:ci-example", "accept": ["tag:example:22"],
+     "deny": ["tag:example:443", "tag:example:80", "tag:edge:22", "tag:edge:443", "tag:ci:22", "tag:deploy:22"]},
+  ],
+}

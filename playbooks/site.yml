@@ -9,6 +9,34 @@
     - name: Load secrets
       ansible.builtin.include_role:
         name: secrets_load
+    - name: The nodes' heartbeat files
+      ansible.builtin.find:
+        paths: "{{ instance_secrets_dir }}/nodes"
+        patterns: heartbeat.sops.yaml
+        recurse: true
+        depth: 2
+      register: _heartbeat_files
+      delegate_to: localhost
+      become: false
+    - name: Load the nodes' heartbeat tokens
+      community.sops.load_vars:
+        file: "{{ item.path }}"
+        name: "_heartbeat_secrets_{{ idx }}"
+      loop: "{{ _heartbeat_files.files | sort(attribute='path') }}"
+      loop_control:
+        index_var: idx
+        label: "{{ item.path | dirname | basename }}"
+      delegate_to: localhost
+      become: false
+      no_log: true
+    - name: Add them to the core's secrets
+      ansible.builtin.set_fact:
+        edge_secrets: "{{ ([edge_secrets] + query('ansible.builtin.vars', *_vars)) | combine }}"
+      vars:
+        _vars: "{{ range(_heartbeat_files.files | length) | map('string') | map('regex_replace', '^', '_heartbeat_secrets_') | list }}"
+      delegate_to: localhost
+      become: false
+      no_log: true
     - name: Tenant registry
       ansible.builtin.include_vars:
         file: "{{ instance_tenants_dir }}/registry.yml"

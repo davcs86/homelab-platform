@@ -8,9 +8,11 @@ the pgBackRest one only while pgbackrest_repo_enabled), database role passwords,
 the database host's TLS CA, the Authelia and lldap secrets, the OIDC client secrets with their pbkdf2
 hashes, the OIDC JWKS key, and what the tenant manifests declare as generated, with their OIDC client pairs) is generated here.
 Usage: init_secrets.py <edge-tls-hostname> <secrets dir>        (needs: sops, openssl, python bcrypt) writes platform.sops.yaml,
-                                                                 home.sops.yaml and the tenants' own files
+                                                                 home.sops.yaml, the tenants' own files and, for a heartbeat
+                                                                 with a site, nodes/<site>/heartbeat.sops.yaml
        init_secrets.py --fill-missing <secrets dir>             adds only the generated credentials the files lack; they are
-                                                                 decrypted in memory and nothing existing changes
+                                                                 decrypted in memory and nothing existing changes, but a
+                                                                 site's heartbeat token still in home.sops.yaml moves to its file
 """
 import base64
 import hashlib
@@ -120,6 +122,13 @@ HAND_KEYS, TENANT_TLS_SETS = _KEY_SETS["HAND_KEYS"], _KEY_SETS["TENANT_TLS_SETS"
 
 
 PLATFORM_FILE, HOME_FILE = "platform.sops.yaml", "home.sops.yaml"
+NODE_HEARTBEAT_FILE = "nodes/{site}/heartbeat.sops.yaml"  # also encrypted to production: the edge's Gatus reads it
+SITE = re.compile(r"[a-z0-9][a-z0-9-]*")
+_bad_sites = [str(m.get("site")) for m in VARS["edge_monitors"] if "site" in m and not SITE.fullmatch(str(m["site"]))]
+if _bad_sites:
+    sys.exit(f"edge_monitors: a heartbeat's site names a directory under secrets/nodes/; not one: {', '.join(_bad_sites)}")
+# A node's heartbeat token: in that node's own file.
+NODE_OWNED = {m["key"]: NODE_HEARTBEAT_FILE.format(site=m["site"]) for m in VARS["edge_monitors"] if m.get("kind") == "heartbeat" and "site" in m}
 # Where a core key lives, first match wins; every other one is the platform's. A tenant's keys are in its own file (TENANT_OWNED).
 OWNER_OF = {
     r"db_role_.*": HOME_FILE, r"db_tls_.*": HOME_FILE, r"app_gate_.*": HOME_FILE,
@@ -139,6 +148,8 @@ def tenant_file(tenant: str) -> str:
 def owner_file(key: str) -> str:
     if key in TENANT_OWNED:
         return tenant_file(TENANT_OWNED[key][0])
+    if key in NODE_OWNED:
+        return NODE_OWNED[key]
     return next((f for pattern, f in OWNER_OF.items() if re.fullmatch(pattern, key)), PLATFORM_FILE)
 
 
@@ -194,7 +205,8 @@ def decrypt(path: str | Path) -> dict:
 
 
 def split_files(secrets_dir: Path) -> list[Path]:
-    return [f for f in (secrets_dir / PLATFORM_FILE, secrets_dir / HOME_FILE, *sorted((secrets_dir / "tenants").glob("*.sops.yaml"))) if f.is_file()]
+    return [f for f in (secrets_dir / PLATFORM_FILE, secrets_dir / HOME_FILE, *sorted((secrets_dir / "tenants").glob("*.sops.yaml")),
+                        *sorted(secrets_dir.glob(NODE_HEARTBEAT_FILE.format(site="*")))) if f.is_file()]
 
 
 def read_flat(secrets_dir: Path) -> dict:
@@ -234,13 +246,25 @@ def fill_missing(path: str) -> None:
             new |= pgbackrest_db_pki(ca["pgbackrest_tls_ca_crt"], ca["pgbackrest_tls_ca_key"])
         elif not all(k in current for k in PGBACKREST_DB_KEYS):
             new |= pgbackrest_db_pki(current["pgbackrest_tls_ca_crt"], current["pgbackrest_tls_ca_key"])
-    if not new:
+    home = decrypt(target / HOME_FILE) if NODE_OWNED and (target / HOME_FILE).is_file() else {}
+    in_nodes = {k for name in set(NODE_OWNED.values()) if (target / name).is_file() for k in decrypt(target / name)}
+    both = sorted(k for k in NODE_OWNED if k in home and k in in_nodes)
+    if both:
+        sys.exit(f"{path}: {HOME_FILE} and a node's file both hold {', '.join(both)}; keep one by hand")
+    moved = {k: home[k] for k in NODE_OWNED if k in home}
+    if not new and not moved:
         print("nothing to add")
         return
-    for name, doc in place(new).items():
+    parts = place({**new, **moved})
+    if moved:
+        parts.setdefault(HOME_FILE, {})  # rewritten without the moved keys
+    for name in sorted(parts, key=lambda n: n == HOME_FILE):  # a moved key reaches its node's file before it leaves home
         old = decrypt(target / name) if (target / name).is_file() else {}
-        encrypt_to({**old, **doc}, str(target / name))
-    print(f"added {', '.join(new)} to {path}")
+        encrypt_to({**{k: v for k, v in old.items() if name != HOME_FILE or k not in moved}, **parts[name]}, str(target / name))
+    for k in moved:
+        print(f"moved {k} from {HOME_FILE} to {NODE_OWNED[k]}")
+    if new:
+        print(f"added {', '.join(new)} to {path}")
 
 
 def pki(edge_host: str, client_cn: str) -> dict:
@@ -351,7 +375,8 @@ def main() -> None:
     parts = place(doc)
     for name, part in parts.items():
         encrypt_to(part, str(Path(out) / name))
-    names = [HOME_FILE, PLATFORM_FILE, *(tenant_file(t) for t in sorted({t for t, _ in TENANT_OWNED.values()}))]  # constants, never read from a secret
+    names = [HOME_FILE, PLATFORM_FILE, *(tenant_file(t) for t in sorted({t for t, _ in TENANT_OWNED.values()})),
+             *sorted(set(NODE_OWNED.values()))]  # constants, never read from a secret
     counts = [f"{n} {len(parts[n])}" for n in names if n in parts]
     print(f"wrote {out} ({len(doc)} keys: " + ", ".join(counts) + ")")
 
