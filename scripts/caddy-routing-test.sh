@@ -10,7 +10,7 @@ child_env_reexec "$0" "$@"; shift
 image="${1:?caddy image}"
 # shellcheck source=scripts/instance.sh
 . "$repo_root/scripts/instance.sh"
-# home=1 only on the home example, the one instance with app sites; the app-site assertions run there.
+# home=1 only on a home example (the one kind of instance with app sites): in-tree, or the external one with the home switch on.
 home=0
 [[ -d "$repo_root/examples/instance-home" && "$PLATFORM_INSTANCE_DIR" == "$(cd "$repo_root/examples/instance-home" && pwd -P)" ]] && home=1
 # PLATFORM_EXTERNAL_EXAMPLE (absolute, or relative to the repo root): one more example, accepted only with the README marker.
@@ -19,6 +19,8 @@ ext="${PLATFORM_EXTERNAL_EXAMPLE:-}"
 [[ -z "$ext" || "$ext" == /* ]] || ext="$repo_root/$ext"
 if [[ -n "$ext" && -f "$ext/README.md" ]] && grep -qF '<!-- platform-example -->' "$ext/README.md" \
   && [[ "$PLATFORM_INSTANCE_DIR" == "$(cd "$ext" && pwd -P)" ]]; then external=1; fi
+# tenant_test_vars.HOME is the one reader of the home switch (pgbackrest_repo_enabled).
+if [[ "$external" == 1 && "$home" == 0 ]] && (cd "$repo_root/scripts" && python3 -c 'import sys, tenant_test_vars; sys.exit(not tenant_test_vars.HOME)') >/dev/null; then home=1; fi
 [[ "$PLATFORM_INSTANCE_DIR" == "$(cd "$repo_root/examples/instance" && pwd -P)" || "$home" == 1 || "$external" == 1 ]] || {
   echo "$(basename "$0"): the platform's tests run on an example instance; set PLATFORM_INSTANCE_DIR=examples/instance" >&2; exit 1; }
 work="$(mktemp -d)"

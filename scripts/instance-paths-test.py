@@ -305,6 +305,31 @@ class ExternalExample(unittest.TestCase):
             self.assertNotEqual(r.returncode, 0)
 
 
+class HomeExample(unittest.TestCase):
+    """tenant_test_vars.home_example(): the home example the instance is, in-tree or the accepted external one."""
+
+    def home(self, switch, instance_dir=None):
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "README.md").write_text("<!-- platform-example -->\n")
+            (Path(d) / "inventory/group_vars/all").mkdir(parents=True)
+            (Path(d) / "inventory/group_vars/all/main.yml").write_text(f"pgbackrest_repo_enabled: {switch}\n")
+            env = child_env({"PLATFORM_INSTANCE_DIR": instance_dir or d, "PLATFORM_EXTERNAL_EXAMPLE": d})
+            r = subprocess.run([sys.executable, "-c", "import tenant_test_vars; print(tenant_test_vars.home_example())"],
+                               cwd=ROOT / "scripts", env=env, capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            return r.stdout.strip(), str(Path(d).resolve())
+
+    def test_the_external_example_with_the_home_switch_on_is_the_home_example(self):
+        got, d = self.home("true")
+        self.assertEqual(got, d)
+
+    def test_the_external_example_with_the_switch_off_is_not(self):
+        self.assertEqual(self.home("false")[0], "None")
+
+    def test_the_plain_example_is_not(self):
+        self.assertEqual(self.home("true", instance_dir=str(ROOT / "examples/instance"))[0], "None")
+
+
 # ---------- child environments ----------
 # Fail closed: what the guard cannot follow is a finding. subprocess's starters need an allow-listed env=; any other
 # starter, an aliased or from-import of subprocess or os, and any read of the caller's environment is one.
