@@ -16,6 +16,10 @@ repo_root="$(git -C "$PLATFORM_INSTANCE_DIR" rev-parse --show-toplevel)"
 workflows="${repo_root}/.github/workflows"
 releases="$(gh api "repos/${PLATFORM_REPOSITORY}/releases?per_page=100")" || refuse "could not list ${PLATFORM_REPOSITORY}'s releases"
 tag="$(python3 scripts/bump_platform.py pick --now "$(date +%s)" --tag "${TAG:-}" <<<"$releases")" || refuse "no release to pin"
+if [ -z "$tag" ]; then
+  echo "No platform release is out the cooldown yet; nothing to propose." | tee -a "$GITHUB_STEP_SUMMARY"
+  exit 0
+fi
 commit="$(gh api "repos/${PLATFORM_REPOSITORY}/commits/${tag}" --jq .sha)" || refuse "could not resolve ${tag} to a commit"
 [[ "$commit" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] || refuse "${tag} did not resolve to a full commit SHA"
 
