@@ -75,9 +75,9 @@ class Pick(unittest.TestCase):
                     release("latest", 40), release("v1.0", 40), {"tag_name": "v0.7.0"}, "junk"]
         self.assertEqual(bp.pick(releases, NOW), "v0.1.0")
 
-    def test_nothing_old_enough_is_an_error(self):
-        with self.assertRaisesRegex(bp.BumpError, "14 days old"):
-            bp.pick([release("v0.2.5", 1)], NOW)
+    def test_nothing_old_enough_picks_nothing(self):
+        self.assertIsNone(bp.pick([release("v0.2.5", 1), release("v0.2.4", 13)], NOW))
+        self.assertIsNone(bp.pick([], NOW))
 
     def test_a_named_tag_skips_the_cooldown_but_must_be_a_published_release(self):
         releases = [release("v0.2.6", 0), release("v0.2.5", 30), release("v0.2.7", 0, draft=True)]
@@ -147,6 +147,10 @@ class Rewrite(unittest.TestCase):
         r = subprocess.run([sys.executable, str(ROOT / "scripts/bump_platform.py"), "pick", "--now", str(NOW)], input="not json",
                            env=tenant_test_vars.instance_env({}), capture_output=True, text=True, check=False)
         self.assertEqual((r.returncode, r.stderr), (1, "bump_platform: the releases list is not JSON\n"))
+        r = subprocess.run([sys.executable, str(ROOT / "scripts/bump_platform.py"), "pick", "--now", str(NOW)],
+                           input=json.dumps([release("v0.2.5", 1)]), env=tenant_test_vars.instance_env({}), capture_output=True,
+                           text=True, check=False)
+        self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "", ""))
 
 
 FAKE_GH = """#!/usr/bin/env python3
@@ -247,8 +251,15 @@ class Script(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(len(self.pushes.read_text().splitlines()), 1)
 
+    def test_no_release_out_the_cooldown_ends_green_and_proposes_nothing(self):
+        r = self.run_script(releases=[release("v0.2.6", 1, int(time.time())), release("v0.2.5", 13, int(time.time()))])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("No platform release is out the cooldown yet", r.stdout)
+        self.assertEqual(self.pushes.read_text(), "")
+        self.assertEqual([c[1] for c in self.calls()], [f"repos/{REPO}/releases?per_page=100"])
+
     def test_bad_inputs_are_refused_before_any_write(self):
-        for kwargs in ({"tag": "v1; rm -rf /"}, {"releases": [release("v0.2.6", 1, int(time.time()))]}, {"tag": "v0.2.9"}):
+        for kwargs in ({"tag": "v1; rm -rf /"}, {"tag": "v0.2.9"}):
             with self.subTest(kwargs=kwargs):
                 r = self.run_script(**kwargs)
                 self.assertEqual(r.returncode, 1, r.stdout)

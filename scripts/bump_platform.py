@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Moves an instance's callers to one platform release; run by scripts/bump-platform.sh.
 
-  bump_platform.py pick --now <unix> [--tag vX.Y.Z]    releases JSON (GitHub's list) on stdin; prints the tag to pin
+  bump_platform.py pick --now <unix> [--tag vX.Y.Z]    releases JSON (GitHub's list) on stdin; prints the tag to pin,
+      or nothing while no release is out the cooldown
   bump_platform.py rewrite --workflows <dir> --repository <owner/name> --commit <sha> --tag vX.Y.Z
       rewrites every platform `uses:` and home `platform_ref:` line; prints changed=, previous= and writes nothing
       unless check_instance's caller rule then holds at <repository>@<commit>"""
@@ -32,7 +33,8 @@ def _version(tag):
 
 
 def pick(releases, now, tag=""):
-    """The tag to pin: the named one if it is a published release, else the highest released COOLDOWN_DAYS or more ago."""
+    """The tag to pin: the named one if it is a published release, else the highest released COOLDOWN_DAYS or more ago
+    (None if there is none)."""
     published = [r for r in releases if isinstance(r, dict) and not r.get("draft") and not r.get("prerelease")
                  and isinstance(r.get("tag_name"), str) and TAG.fullmatch(r["tag_name"]) and r.get("published_at")]
     if tag:
@@ -44,9 +46,7 @@ def pick(releases, now, tag=""):
     cutoff = now - COOLDOWN_DAYS * 86400
     old = [r["tag_name"] for r in published
            if datetime.datetime.fromisoformat(r["published_at"].replace("Z", "+00:00")).timestamp() <= cutoff]
-    if not old:
-        raise BumpError(f"no platform release is {COOLDOWN_DAYS} days old yet")
-    return max(old, key=_version)
+    return max(old, key=_version) if old else None
 
 
 def _rewrite_text(text, repository, commit, tag):
@@ -113,7 +113,9 @@ def main(argv=None):
                 releases = json.load(sys.stdin)
             except json.JSONDecodeError:
                 raise BumpError("the releases list is not JSON") from None
-            print(pick(releases if isinstance(releases, list) else [], args.now, args.tag))
+            tag = pick(releases if isinstance(releases, list) else [], args.now, args.tag)
+            if tag:
+                print(tag)
         else:
             changed, previous = rewrite(args.workflows, args.repository, args.commit, args.tag)
             print(f"changed={str(changed).lower()}\nprevious={previous}")

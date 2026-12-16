@@ -101,5 +101,5 @@ An instance's callers pin one platform commit, its tag in a trailing comment; th
 The instance's `bump-platform` workflow (calling `platform-bump-platform`, running `scripts/bump-platform.sh`) moves all of
 them in one pull request on branch `bump/platform`: weekly to the highest release out 14 days or more, or on dispatch to
 the tag named. It never pins an older release than the callers' and does not propose a release whose PR was closed
-unmerged. Its token can push workflow files: `docs/runbooks/github-push-token.md` § The platform bump token. The config
+unmerged; a scheduled run with no release out 14 days yet ends green and proposes nothing. Its token can push workflow files: `docs/runbooks/github-push-token.md` § The platform bump token. The config
 repositories' Dependabot ignores the platform, whose `platform_ref` inputs it would leave behind.
