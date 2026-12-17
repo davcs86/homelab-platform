@@ -25,7 +25,7 @@ FILE = "platform-tenant.yml"
 MAX_BYTES = 256 * 1024
 TENANT_RE = re.compile(r"^[a-z][a-z0-9]*(-[a-z0-9]+)*$")
 SOURCE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+$")
-COMMIT_RE = re.compile(r"^[0-9a-f]{40}$")
+COMMIT_RE = re.compile(r"^([0-9a-f]{40}|[0-9a-f]{64})$")  # 64: a SHA-256 repository
 
 
 class Refused(Exception):

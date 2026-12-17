@@ -169,6 +169,11 @@ class Lookups(unittest.TestCase):
         self.assertEqual(bump.Registry(IMAGE, registry(label=None)).revision(NEW), "unknown")
         self.assertEqual(bump.Registry(IMAGE, registry(label="not a sha")).revision(NEW), "unknown")
 
+    def test_a_sha256_repository_label_is_a_revision(self):
+        self.assertEqual(bump.Registry(IMAGE, registry(label="b" * 64)).revision(NEW), "b" * 64)
+        for bad in ("b" * 41, "b" * 63, "b" * 65, "B" * 64):
+            self.assertEqual(bump.Registry(IMAGE, registry(label=bad)).revision(NEW), "unknown", bad)
+
     def test_redirects_must_stay_on_https(self):
         req = urllib.request.Request("https://ghcr.io/x", headers={"Authorization": "Bearer t"})
         with self.assertRaises(bump.BumpError):
@@ -573,6 +578,7 @@ class PairPins(unittest.TestCase):
 
 
 COMMIT, OTHER_COMMIT = "1a2b3c4" + "5" * 33, "9f8e7d6" + "5" * 33
+SHA256_COMMIT = "7c6b5a4" + "3" * 57
 OLDS, NEWS = (API_OLD, UI_OLD), (API_NEW, UI_NEW)
 SHIM = """import importlib.util, json, os, sys
 os.environ["EDGE_CHECK_INSTANCE"] = "1"  # only FakeRegistry is used, in a scratch repo with its own instance
@@ -772,6 +778,12 @@ class RegistrySchema(unittest.TestCase):
     def test_a_path_and_a_record_are_both_a_manifest(self):
         self.assertEqual(self.errors(f"{TENANTS}/t/manifest.yml"), [])
         self.assertEqual(self.errors({"path": f"{TENANTS}/t/manifest.yml", "source": "o/t", "commit": "a" * 40}), [])
+
+    def test_a_record_takes_a_sha256_commit(self):
+        good = {"path": f"{TENANTS}/t/manifest.yml", "source": "o/t", "commit": "a" * 64}
+        self.assertEqual(self.errors(good), [])
+        for bad in ("a" * 41, "a" * 63, "a" * 65, "A" * 64):
+            self.assertNotEqual(self.errors({**good, "commit": bad}), [], bad)
 
     def test_a_record_needs_its_three_fields_in_shape(self):
         good = {"path": f"{TENANTS}/t/manifest.yml", "source": "o/t", "commit": "a" * 40}
@@ -1123,6 +1135,26 @@ class Tenant(unittest.TestCase):
             self.assertIn(f"title={title_for(matrix()[tenant], NEWS)}", edits[0]["argv"])
             self.assertRegex(edits[0]["body"], rf"(^|\n)(API )?[Nn]ew: `{API_NEW}`\n")
             self.assertIn("Updated https://github.com/owner/repo/pull/3", run["summary"])
+
+    def test_a_sha256_source_is_bumped_and_vendored(self):
+        for tenant in ("ok-mcp", "ok"):
+            with self.subTest(tenant=tenant):
+                n = len(matrix()[tenant]["images"])
+                run = run_bump(tenant, labels=[SHA256_COMMIT] * n, docs_commits=[SHA256_COMMIT[:7]] * n)
+                self.assertEqual(run["rc"], 0, run["out"])
+                self.assertIn(f"https://github.com/example/{tenant}/commit/{SHA256_COMMIT}", created_pr(run)["body"])
+                self.assertEqual(calls_of(run, "vendor_manifest.py")[0]["argv"][-1], SHA256_COMMIT)
+                self.assertIn(f"commit: {SHA256_COMMIT}}}", run["registry"])
+                self.assertIn(f"(commit `{SHA256_COMMIT[:7]}`, ", run["docs"])
+        sibling = run_bump("ok", newest=[API_OLD, UI_NEW], labels=[SHA256_COMMIT] * 2, docs_commits=[SHA256_COMMIT[:7]] * 2)
+        self.assertEqual(sibling["rc"], 0, sibling["out"])
+        self.assertIsNotNone(created_pr(sibling))
+
+    def test_a_sha1_and_a_sha256_revision_are_different_commits(self):
+        run = run_bump("ok", labels=[COMMIT, SHA256_COMMIT])
+        self.assertEqual(run["rc"], 0, run["out"])
+        self.assertIn("::warning::ok images are from different commits or unlabelled", run["out"])
+        self.assert_nothing_written(run)
 
     def test_two_full_revisions_sharing_a_short_prefix_are_refused(self):
         run = run_bump("ok", labels=[COMMIT, COMMIT[:7] + "9" * 33])

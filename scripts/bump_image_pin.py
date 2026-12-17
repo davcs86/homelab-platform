@@ -115,7 +115,7 @@ class Registry:
                 manifest = self._json(f"manifests/{amd64[0]['digest']}")
             config = self._json(f"blobs/{manifest['config']['digest']}")
             label = config["config"]["Labels"][REVISION_LABEL]
-            return label if isinstance(label, str) and re.fullmatch(r"[0-9a-f]{40}", label) else "unknown"
+            return label if isinstance(label, str) and re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", label) else "unknown"
         except (BumpError, KeyError, TypeError, AttributeError, IndexError):
             return "unknown"
 
