@@ -185,6 +185,15 @@ class Playbook(unittest.TestCase):
         rc, log = join(99)
         self.assertEqual((rc, log.count("up"), log.count("sleep 30")), (1, 20, 19))
 
+    def test_an_action_that_writes_no_file_succeeds_and_lists_no_path(self):
+        """list-devices, remove-device and the like write nothing into the instance: no paths file, and the workflow's commit
+        step stages only what a non-empty one lists."""
+        r = self.play("list-devices")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIsNone(self.paths)
+        self.assertIn('if [ -s "$RUNNER_TEMP/paths.txt" ]; then', WF.read_text())
+        self.assertIn("Devices", self.summary)
+
     def test_pin_host_key_replaces_line(self):
         known = self.co.inst / GUESTS
         new = self.keypair("guest")[1]
