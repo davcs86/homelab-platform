@@ -284,7 +284,9 @@
         mode: "0644"
       delegate_to: localhost
       become: false
-      when: paths_file is defined
+      # copy refuses an empty content ("src (or content) is required"): an action that wrote nothing writes no file, and the
+      # workflow's commit step stages only what a non-empty file lists.
+      when: paths_file is defined and _paths | length > 0
       vars:
         _paths: >-
           {{ (([instance_secrets_dir ~ '/ci-authkey.sops.yaml'] if _ci_key_too else [])
