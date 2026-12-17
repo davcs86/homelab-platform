@@ -14,7 +14,7 @@ dot_repo_re='/\.\.?$'
 name_re='^[a-z][a-z0-9_-]*$'
 pin_re='^[a-z][a-z0-9_]*$'
 repository_re='^[a-z0-9.-]+(/[a-z0-9]+(([._]|__|-+)[a-z0-9]+)*)+$'
-revision_re='^[0-9a-f]{40}$'
+revision_re='^([0-9a-f]{40}|[0-9a-f]{64})$'
 previous_re='^sha256:[0-9a-f]{64}$'
 digest_pair_re='[a-z][a-z0-9_-]*=sha256:[0-9a-f]{64}'
 digests_re="^${digest_pair_re}(,${digest_pair_re})*\$"
@@ -88,7 +88,7 @@ for i in "${!names[@]}"; do
   case "${changed[i]}:${revision[i]}" in
     false: | true:unknown) ;;
     true:*) [[ "${revision[i]}" =~ $revision_re ]] \
-      || refuse "${tenant} image ${names[i]}: bump_image_pin.py reported a revision that is not 40 lowercase hex or unknown" ;;
+      || refuse "${tenant} image ${names[i]}: bump_image_pin.py reported a revision that is not 40 or 64 lowercase hex or unknown" ;;
     *) refuse "${tenant} image ${names[i]}: bump_image_pin.py reported neither a changed pin with its revision nor an unchanged one" ;;
   esac
   case "${changed[i]}:${previous[i]}" in
@@ -122,8 +122,8 @@ pinned_commit() {
 # A 7-character value is the docs row's: only then is a prefix compared.
 same_commit() {
   case "${#1}:${#2}" in
-    40:40) [ "$1" = "$2" ] ;;
-    7:40 | 40:7) [ "${1:0:7}" = "${2:0:7}" ] ;;
+    40:40 | 64:64) [ "$1" = "$2" ] ;;
+    7:40 | 40:7 | 7:64 | 64:7) [ "${1:0:7}" = "${2:0:7}" ] ;;
     *) false ;;
   esac
 }
@@ -138,7 +138,7 @@ else
   full=""
   for i in "${!names[@]}"; do
     revision[i]="${revision[i]:-$(pinned_commit "${pins[i]}")}"
-    if [ -z "$full" ] && [ "${#revision[i]}" = 40 ]; then full="${revision[i]}"; fi
+    if [ -z "$full" ] && [[ "${revision[i]}" =~ $revision_re ]]; then full="${revision[i]}"; fi
   done
   agree=true detail="" detail_md=""
   for i in "${!names[@]}"; do

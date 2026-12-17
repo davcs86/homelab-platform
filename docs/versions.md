@@ -82,7 +82,8 @@ nothing is proposed for it; titles, branches and the rejected and already-propos
 `schemas/tenant-manifest.schema.json`, writes it to the registry's manifest path and sets the entry's `manifest` to
 `{path, source, commit}`; the pull request carries the pins, the manifest and the registry, and says whether the manifest
 changed. With no such file at that commit the bump proposes nothing (`<tenant> has no platform-tenant.yml at <commit>;
-nothing proposed.`); an invalid one fails the tenant's job. An image with no revision label keeps the manifest in place.
+nothing proposed.`); an invalid one fails the tenant's job. An image with no revision label keeps the manifest in place. A label counts only as a full commit ID: 40 lowercase hex
+characters, or 64 for a SHA-256 repository (the registry's `commit` takes either); anything else reads as no label.
 A private source needs the optional secret `TENANT_READ_TOKEN` (read access to that repository), which the caller passes
 with `secrets: inherit`.
 

@@ -23,7 +23,7 @@
       "properties": {
         "path": {"$ref": "#/$defs/manifest_path"},
         "source": {"$ref": "#/$defs/source"},
-        "commit": {"type": "string", "pattern": "^[0-9a-f]{40}$"}
+        "commit": {"type": "string", "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$"}
       }
     },
     "tenant": {
