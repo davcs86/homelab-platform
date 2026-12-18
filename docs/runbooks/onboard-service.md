@@ -309,7 +309,8 @@ The design is `instance/docs/superpowers/specs/2026-11-23-authelia-sso-respec.md
    the client, the group and authorization policy `<tenant>`, and for a web client the pair `authelia_client_secret_<tenant>`
    (plain and `_pbkdf2`), which **init-secrets** `fill_missing` creates ([Edge tenants](#edge-tenants), step 5). Any other
    app: an `authelia_oidc_clients` entry in `instance/inventory/group_vars/all/main.yml`, `kind: web` (`redirect_uri` and
-   `key`, the SOPS key of its pbkdf2 hash) or `kind: mcp` (`audience` and `scopes`), with its `group`, which goes in
+   `key`, the SOPS key of its pbkdf2 hash) or `kind: mcp` (`audience` and `scopes`; `redirect_uris` for a client that is not
+   Claude.ai, whose two callbacks are the default), with its `group`, which goes in
    `sso_groups` (each group but `sso_people` is an authorization policy of that name); a web client's `key` ends in
    `_pbkdf2`, and **init-secrets** `fill_missing` on the branch creates the pair (the plain secret is the key without
    `_pbkdf2`).
