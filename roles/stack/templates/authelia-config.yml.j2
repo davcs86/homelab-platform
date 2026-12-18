@@ -127,7 +127,11 @@ identity_providers:
 {% else %}
         public: true
         token_endpoint_auth_method: none
+{% if client.redirect_uris is defined %}
+        redirect_uris: {{ client.redirect_uris | to_json | replace('{', '\\u007b') }}
+{% else %}
         redirect_uris: ['https://claude.ai/api/mcp/auth_callback', 'https://claude.com/api/mcp/auth_callback']
+{% endif %}
         scopes: {{ (client.scopes + (['groups'] if groups else [])) | to_json | replace('{', '\\u007b') }}
         audience: [{{ client.audience | to_json | replace('{', '\\u007b') }}]
         requested_audience_mode: implicit

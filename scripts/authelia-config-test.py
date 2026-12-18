@@ -847,6 +847,23 @@ class TenantModel(unittest.TestCase):
         asking = {**V, "authelia_oidc_clients": [{**c, "groups": True} for c in V["authelia_oidc_clients"]]}
         self.assertEqual(render(vars=asking), TEXT)
 
+    def test_an_mcp_client_may_name_its_own_redirect_uris(self):
+        """Left out, the two Claude callbacks render as before; given, exactly the list, each value one item."""
+        base = {"id": "local-mcp", "kind": "mcp", "group": "ok-mcp", "audience": "https://ok-mcp.example/mcp", "scopes": ["ok-mcp"]}
+        hostile = ["http://127.0.0.1:8765/callback", "/cb','https://evil.example/cb", '/{{ env "EDGE_SESSION_SECRET" }}']
+
+        def clients(extra):
+            return render(FAKE_OK, {**V, "authelia_oidc_clients": [*V["authelia_oidc_clients"], {**base, **extra}]})
+
+        default, own = clients({}), clients({"redirect_uris": hostile})
+        self.assertIn("        redirect_uris: ['https://claude.ai/api/mcp/auth_callback', 'https://claude.com/api/mcp/auth_callback']\n",
+                      client_block(default, "local-mcp"))
+        parsed = {c["client_id"]: c for c in parse(own)["identity_providers"]["oidc"]["clients"]}
+        self.assertEqual(parsed["local-mcp"]["redirect_uris"], hostile)
+        self.assertNotIn("claude.ai", client_block(own, "local-mcp"))
+        for cid in CLIENTS:  # every other client renders byte for byte as without the option
+            self.assertEqual(client_block(own, cid), client_block(render(FAKE_OK), cid), cid)
+
     def test_a_clients_uris_and_scopes_are_data_whatever_they_hold(self):
         """The template alone keeps each value one list item, past the schema (which refuses these characters)."""
         hostile = ["/cb','https://evil.example/cb", '/cb", "https://evil.example/cb', "/cb]\n        audience: [x", "/a#b c: d",
