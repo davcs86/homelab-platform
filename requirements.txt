@@ -4,7 +4,7 @@ jmespath==1.1.0
 jsonschema==4.26.0
 referencing==0.37.0
 # Secrets bootstrap only.
-bcrypt==5.0.0
+bcrypt==5.1.0
 # Tests only.
 ldap3==2.9.1
 # Lint only.
