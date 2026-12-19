@@ -1,5 +1,5 @@
 # Controller-side Python dependencies (GitHub Actions runner / workstation).
-ansible-core==2.22.0
+ansible-core==2.22.1
 jmespath==1.1.0
 jsonschema==4.26.0
 referencing==0.37.0
