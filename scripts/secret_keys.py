@@ -56,6 +56,10 @@ def used_keys(root: Path = ROOT, inst: Path | None = None) -> set[str]:
                 used |= {i["key"] for i in registries.get(registry, []) if isinstance(i, dict) and isinstance(i.get("key"), str)}
     v = tenant_model.load_vars(*(f for f in instance.edge_vars_files(inst) if f.is_file()))
     used |= tenant_model.secret_keys(inst, v)
+    # The beszel_agent role names its keys by system (edge_secrets['beszel_token_' ~ ...]): the hub's two and the edge's own pair.
+    if v.get("beszel_systems"):
+        hosts = yaml.safe_load(f.read_text()) if (f := instance.inventory_file(inst)).is_file() else {}
+        used |= set(core_secret_keys.BESZEL_FIXED_KEYS) | set(core_secret_keys.beszel_keys(v, hosts)["edge"])
     # Read only inside a role or tasks the switch skips (the edge's repository, the DB host's side): not used while it is off.
     off = set(core_secret_keys.PGBACKREST_REPO_KEYS + core_secret_keys.PKI_KEYS + core_secret_keys.PGBACKREST_DB_KEYS)
     return used if v.get("pgbackrest_repo_enabled") else used - off

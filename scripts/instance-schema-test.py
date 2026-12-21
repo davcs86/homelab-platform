@@ -109,6 +109,17 @@ class InstanceSchema(unittest.TestCase):
         self.assertIn("beszel_hub_public_key", out)
         self.assertNotIn("CANARY", out)
 
+    def test_beszel_hub_public_key_must_be_a_whole_ed25519_key(self):
+        good = yaml.safe_load(self.main.read_text())["beszel_hub_public_key"]
+        for bad in (good[:-1], good + "A", good[:-5] + "!!!!!", good.replace("AAAAC3NzaC1lZDI1NTE5", "AAAAC3NzaC1lZDI1NTE4")):
+            with self.subTest(len(bad)):
+                self.edit(lambda d, b=bad: d.update(beszel_hub_public_key=b))
+                rc, out = self.check()
+                self.assertEqual(rc, 1, out)
+                self.assertIn("beszel_hub_public_key", out)
+        self.edit(lambda d: d.update(beszel_hub_public_key=good + " hub"))
+        self.assertEqual(self.check()[0], 0)
+
 
 class NodeRules(unittest.TestCase):
     def setUp(self):

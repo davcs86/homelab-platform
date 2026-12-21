@@ -190,6 +190,12 @@ class Repository(unittest.TestCase):
                          f"the core SOPS files lack {sorted(missing)}: run Actions -> init-secrets with fill_missing "
                          "(generated credentials) or add the operator value by hand; see the README beside the instance's SOPS files")
 
+    def test_the_edges_beszel_keys_are_read_and_held_and_other_hosts_pairs_are_not(self):
+        used, held = secret_keys.used_keys(), secret_keys.file_keys()
+        edge = {"beszel_hub_key", "beszel_user_password", "beszel_token_edge_01", "beszel_fingerprint_edge_01"}
+        self.assertEqual({k for k in used if k.startswith("beszel_")}, edge)
+        self.assertEqual({k for k in held if k.startswith("beszel_")}, edge)
+
     def test_the_instance_reads_each_key_from_the_file_that_holds_it(self):
         """The cause of a failed deploy: sso_smtp read a tenant's keys from the platform's files."""
         self.assertEqual(secret_keys.instance_misplaced_reads(), [])

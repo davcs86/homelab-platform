@@ -70,7 +70,7 @@ gatus_port: 8081
 beszel_port: 8090
 beszel_owner: ops_admin
 # Public half of the hub key; the SOPS beszel_hub_key must be its private half.
-beszel_hub_public_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOfJ/S+nMzC3Lg1a3qsYUX1ndvHAUkZ9M6DHPUwCxhix"
+beszel_hub_public_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMfR171nVGOuDn63tJ2wVp+70gIcdnxvcCoCoJCP1mjR"
 beszel_systems:
   - {name: edge-01, mode: push}
   - {name: pve-1, mode: push, site: pve-1}

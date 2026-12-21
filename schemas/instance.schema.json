@@ -124,7 +124,7 @@
     },
     "beszel_hub_public_key": {
       "type": "string",
-      "pattern": "^ssh-ed25519 AAAA[A-Za-z0-9+/]+={0,3}( [^\\s]+)?$"
+      "pattern": "^ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI[A-P][A-Za-z0-9+/]{42}( [^\\s]+)?$"
     },
     "beszel_owner": {
       "type": "string",

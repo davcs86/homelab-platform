@@ -11,6 +11,7 @@ import sys
 import tempfile
 import atexit
 import unittest
+import uuid
 from pathlib import Path
 from unittest import mock
 
@@ -73,6 +74,8 @@ SSO_TOKENS = ["authelia_session_secret", "authelia_storage_encryption_key", "aut
               "authelia_ldap_bind_password", "lldap_jwt_secret", "lldap_key_seed", "lldap_admin_password"]
 SSO_GENERATED = SSO_TOKENS + ["authelia_oidc_jwks_key"]
 OIDC_PAIR_KEYS = [k + s for k in getattr(init_secrets, "OIDC_CLIENT_KEYS", []) for s in ("", "_pbkdf2")]
+BESZEL_ALL = ["beszel_hub_key", "beszel_user_password", "beszel_token_edge_01", "beszel_fingerprint_edge_01", "beszel_token_pve_1",
+              "beszel_fingerprint_pve_1", "beszel_token_db_1", "beszel_fingerprint_db_1"]  # the example's systems (llm-1 pulls: none)
 PBKDF2 = re.compile(r"^\$pbkdf2-sha512\$310000\$([./A-Za-z0-9]{22})\$([./A-Za-z0-9]{86})$")
 SENDERS = {"a": {"senders": ["Alerts <alerts@example.com>"], "default_sender": "Alerts <alerts@example.com>"},
            "b": {"senders": ["Ops <ops@example.com>"], "default_sender": "Ops <ops@example.com>"}}
@@ -132,7 +135,7 @@ class FillMissing(unittest.TestCase):
         got = self.read()
         self.assertEqual({k: v for k, v in got.items() if k in OLD}, OLD)
         self.assertEqual(set(got) - set(OLD), {"gatus_heartbeat_backup_token", *APP_KEYS, *OK_GENERATED,
-                                               *SSO_GENERATED, *OIDC_PAIR_KEYS, *SMTP_TLS})
+                                               *SSO_GENERATED, *OIDC_PAIR_KEYS, *SMTP_TLS, *BESZEL_ALL})
         self.assertRegex(got["gatus_heartbeat_backup_token"], r"^[A-Za-z0-9_-]{43}$")
         self.assertRegex(got["ok_files_app_key_a"], r"^[A-Za-z0-9_-]{36}$")
         self.assertRegex(got["ok_internal_api_token"], r"^[A-Za-z0-9_-]{48}$")
@@ -241,7 +244,7 @@ class FillMissing(unittest.TestCase):
         self.assertEqual({k: got[k] for k in old | base.keys()}, {**old, **base})  # nothing existing changed
         self.assertEqual(set(got) - set(old) - set(base),
                          {"gatus_heartbeat_backup_token", "gatus_heartbeat_pgbackrest_token", "db_role_admin_password", "db_role_superadmin_password", *DB_WORKLOAD_KEYS,
-                          *APP_KEYS, *OK_GENERATED, *SSO_GENERATED, *OIDC_PAIR_KEYS, *SMTP_TLS, *init_secrets.DB_TLS_KEYS, *init_secrets.PGBACKREST_DB_KEYS})
+                          *APP_KEYS, *OK_GENERATED, *SSO_GENERATED, *OIDC_PAIR_KEYS, *SMTP_TLS, *init_secrets.DB_TLS_KEYS, *init_secrets.PGBACKREST_DB_KEYS, *BESZEL_ALL})
         host = init_secrets.db_host()
         self.assertEqual(host, "db.ts.example.com")
         # the database TLS CA is its own: it signs the server cert and is not the pgBackRest CA
@@ -320,6 +323,86 @@ class FillMissing(unittest.TestCase):
         self.assertNotIn("gatus_heartbeat_pve_token", self.decrypt("platform.sops.yaml"))
         self.assertIn(f"{NODE_FILE} 1", r.stdout)
 
+    # The example's systems: edge-01 (the edge host, push), pve-1 (push, site), db-1 (push), llm-1 (pull).
+    BESZEL_EDGE = ["beszel_fingerprint_edge_01", "beszel_token_edge_01"]
+    BESZEL_NODE = ["beszel_fingerprint_pve_1", "beszel_token_pve_1"]
+    BESZEL_HOME = ["beszel_fingerprint_db_1", "beszel_token_db_1"]
+
+    def generate(self):
+        env = tenant_test_vars.instance_env({"SOPS_AGE_SSH_PRIVATE_KEY_FILE": self.env["SOPS_AGE_SSH_PRIVATE_KEY_FILE"], **REPO_OFF, **OPERATOR_ENV})
+        return subprocess.run([sys.executable, str(SCRIPT), "edge.ts.example.test", self.dir], cwd=self.tmp, env=env,
+                              capture_output=True, text=True, check=False)
+
+    def assert_beszel_placed(self):
+        node, home, platform = (self.decrypt(n) for n in ("nodes/pve-1/heartbeat.sops.yaml", "home.sops.yaml", "platform.sops.yaml"))
+        beszel = lambda d: sorted(k for k in d if k.startswith("beszel_"))  # noqa: E731
+        self.assertEqual(beszel(node), self.BESZEL_NODE)
+        self.assertEqual(beszel(home), self.BESZEL_HOME)
+        self.assertEqual(beszel(platform), sorted(["beszel_hub_key", "beszel_user_password", *self.BESZEL_EDGE]))
+        for d in (node, home, platform):  # a pull system holds nothing
+            self.assertFalse([k for k in d if k.endswith("_llm_1")])
+
+    def test_beszel_keys_generated_per_system_and_file(self):
+        r = self.generate()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assert_beszel_placed()
+        self.assertRegex(self.decrypt("platform.sops.yaml")["beszel_user_password"], r"^[A-Za-z0-9_-]{40}$")
+        for d in (self.decrypt(n) for n in ("nodes/pve-1/heartbeat.sops.yaml", "home.sops.yaml", "platform.sops.yaml")):
+            for k in (k for k in d if k.startswith("beszel_token_")):
+                self.assertEqual(str(uuid.UUID(d[k], version=4)), d[k])
+
+    def test_beszel_fingerprint_is_48_hex(self):
+        self.assertEqual(self.generate().returncode, 0)
+        seen = {k: v for n in ("nodes/pve-1/heartbeat.sops.yaml", "home.sops.yaml", "platform.sops.yaml")
+                for k, v in self.decrypt(n).items() if k.startswith("beszel_fingerprint_")}
+        self.assertEqual(sorted(seen), sorted(k for k in self.BESZEL_EDGE + self.BESZEL_NODE + self.BESZEL_HOME if "fingerprint" in k))
+        for v in seen.values():
+            self.assertRegex(v, r"^[0-9a-f]{48}$")
+        self.assertEqual(len(set(seen.values())), len(seen))
+
+    def test_beszel_hub_key_is_openssh_ed25519(self):
+        r = self.generate()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        key = self.decrypt("platform.sops.yaml")["beszel_hub_key"]
+        self.assertTrue(key.startswith("-----BEGIN OPENSSH PRIVATE KEY-----\n") and key.endswith("-----END OPENSSH PRIVATE KEY-----\n"))
+        pub = init_secrets.public_line(key)
+        self.assertRegex(pub, r"^ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI[A-P][A-Za-z0-9+/]{42}$")
+        self.assertIn(pub, r.stdout.splitlines())  # the summary offers the public half, for beszel_hub_public_key
+        self.assertNotIn("PRIVATE KEY", r.stdout + r.stderr)
+        for v in (v for n in ("nodes/pve-1/heartbeat.sops.yaml", "home.sops.yaml", "platform.sops.yaml") for k, v in self.decrypt(n).items()
+                  if k.startswith("beszel_") and k != "beszel_hub_key"):
+            self.assertNotIn(v, r.stdout + r.stderr)
+
+    def test_fill_missing_adds_beszel_keys_keeps_existing(self):
+        self.write(OLD)
+        r = self.fill()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assert_beszel_placed()
+        first = self.read()
+        pub = [x for x in r.stdout.splitlines() if x.startswith("ssh-ed25519 ")]
+        self.assertEqual(pub, [init_secrets.public_line(first["beszel_hub_key"])])
+        self.assertNotIn("PRIVATE KEY", r.stdout + r.stderr)
+        # one pair lost: only it comes back, the hub key and every other value stay
+        node = self.tmp / self.dir / "nodes/pve-1/heartbeat.sops.yaml"
+        node.unlink()
+        r = self.fill()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        again = self.read()
+        self.assertEqual({k: v for k, v in again.items() if k in first and not k.startswith("beszel_fingerprint_pve") and not k.startswith("beszel_token_pve")},
+                         {k: v for k, v in first.items() if not k.startswith("beszel_fingerprint_pve") and not k.startswith("beszel_token_pve")})
+        self.assertNotEqual(again["beszel_token_pve_1"], first["beszel_token_pve_1"])
+        self.assertEqual([x for x in r.stdout.splitlines() if x.startswith("ssh-ed25519 ")], [])  # the hub key was not generated again
+        files = self.snapshot()
+        r = self.fill()
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, "nothing to add"))
+        self.assertEqual(self.snapshot(), files)
+
+    def test_the_examples_hub_key_matches_its_public_key(self):
+        env = child_env({"SOPS_AGE_KEY_FILE": str(instance.secrets_dir(tenant_test_vars.EXAMPLE) / "test-age-key.txt")})
+        out = subprocess.run(["sops", "decrypt", "--output-type", "yaml", str(instance.secrets_dir(tenant_test_vars.EXAMPLE) / "platform.sops.yaml")],
+                             env=env, capture_output=True, text=True, check=True).stdout
+        self.assertEqual(init_secrets.public_line(yaml.safe_load(out)["beszel_hub_key"]), init_secrets.VARS["beszel_hub_public_key"])
+
     def test_a_bad_site_stops_a_run_not_an_import(self):
         bad = _overlay(yaml.safe_dump({"edge_monitors": [{**NODE_BEAT, "site": "../x"}], "pgbackrest_repo_enabled": False}))
         env = tenant_test_vars.instance_env(bad)
@@ -365,7 +448,7 @@ class InstanceLayout(unittest.TestCase):
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             r = self.step(co, "Generate and encrypt", **OPERATOR_ENV)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-            self.assertEqual(sorted(p.name for p in instance.secrets_dir(co.inst).iterdir()), ["home.sops.yaml", "platform.sops.yaml", "tenants"])
+            self.assertEqual(sorted(p.name for p in instance.secrets_dir(co.inst).iterdir()), ["home.sops.yaml", "nodes", "platform.sops.yaml", "tenants"])
             self.assertEqual(sorted(p.name for p in (instance.secrets_dir(co.inst) / "tenants").iterdir()), ["ok-files.sops.yaml", "ok.sops.yaml"])
             self.assertIn("internal_api_token", co.read("tenants/ok.sops.yaml"))
             for name in ("platform.sops.yaml", "home.sops.yaml"):
@@ -491,7 +574,8 @@ class Registry(unittest.TestCase):
         inv = INVENTORY_KEYS
         core = (set(init_secrets.CORE_GENERATED) | set(init_secrets.OPERATOR_KEYS + init_secrets.PKI_KEYS + init_secrets.DB_TLS_KEYS
                                                        + init_secrets.PGBACKREST_DB_KEYS + init_secrets.PGBACKREST_REPO_KEYS + init_secrets.LDAPS_KEYS)
-                | set(inv["db_workloads"] + inv["gate_sops_key"]) | {k + s for k in inv["authelia_oidc_clients"] for s in ("", "_pbkdf2")})
+                | set(inv["db_workloads"] + inv["gate_sops_key"]) | {k + s for k in inv["authelia_oidc_clients"] for s in ("", "_pbkdf2")}
+                | set(core_secret_keys.BESZEL_FIXED_KEYS) | {k for ks in inv["beszel"].values() for k in ks})
         reserved = set(core_secret_keys.core_keys(init_secrets.VARS, init_secrets.HOSTS))
         self.assertEqual(reserved, core)
         tenant = set(FIXTURE_MODEL["owner_secrets"]) | {g["key"] for g in FIXTURE_MODEL["generated_secrets"]}
@@ -738,7 +822,7 @@ class TenantSecrets(unittest.TestCase):
         held = self.held()
         written = self.fill(held)
         self.assertEqual({k: written[k] for k in held}, held)
-        self.assertEqual(set(written) - set(held), {*FIXTURE_GENERATED, *FIXTURE_TLS})
+        self.assertEqual(set(written) - set(held), {*FIXTURE_GENERATED, *FIXTURE_TLS, *BESZEL_ALL})
         self.assertRegex(written["ok_internal_api_token"], r"^[A-Za-z0-9_-]{48}$")
         self.assertRegex(written["ok_files_app_key_a"], r"^[A-Za-z0-9_-]{36}$")
         m = PBKDF2.match(written["authelia_client_secret_ok_pbkdf2"])
