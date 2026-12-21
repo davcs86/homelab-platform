@@ -98,8 +98,15 @@ sso_smtp:
   sender: "{{ tenant_secrets['ok-files'].senders.a.default_sender }}"
   tls_server_name: smtp.ok-files.invalid
   ca_crt: "{{ tenant_secrets['ok-files'].smtp_tls_ca_crt }}"
-sso_groups: [sso_people]
-authelia_oidc_clients: []
+sso_groups: [sso_people, monitor]
+authelia_oidc_clients:
+  - id: beszel
+    kind: web
+    group: monitor
+    redirect_uris:
+      - "https://{{ monitor_public_hostname }}/api/oauth2-redirect"
+      - "https://{{ monitor_public_hostname }}/"
+    key: authelia_client_secret_beszel_pbkdf2
 
 # ---------- Backups ----------
 backup_schedule: "*-*-* 00,12:00:00 UTC"
