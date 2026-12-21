@@ -748,6 +748,65 @@
         content: "{{ _beszel_hash.stdout_lines[0] }}\n"
         mode: "0644"
 
+- name: Beszel setup script
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/../scripts/beszel_setup.py"
+    dest: /usr/local/sbin/edge-beszel-setup
+    owner: root
+    group: root
+    mode: "0700"
+
+# Its stdout is the owner's sub: never shown. rc 3: no sub yet (no SSO login so far).
+- name: The Beszel owner's SSO subject
+  ansible.builtin.command:
+    argv: [python3, /usr/local/sbin/edge-sso-sync, sub, --user, "{{ beszel_owner }}", --lldap-url, "http://127.0.0.1:{{ lldap_ui_port }}"]
+    stdin: "{{ {'admin_password': edge_secrets.lldap_admin_password} | to_json }}"
+  register: _beszel_owner_sub
+  changed_when: false
+  failed_when: _beszel_owner_sub.rc not in [0, 3]
+  no_log: true
+  when: not ansible_check_mode
+
+- name: "Would run: The Beszel owner's SSO subject"
+  ansible.builtin.debug:
+    msg: "would run: edge-sso-sync sub (the Beszel owner's sso-sub, hidden)"
+  when: ansible_check_mode
+  changed_when: true
+
+- name: Beszel's OIDC provider and the owner's subject link
+  ansible.builtin.command:
+    argv: [python3, /usr/local/sbin/edge-beszel-setup]
+    stdin: >-
+      {{ {'url': 'http://127.0.0.1:' ~ beszel_port, 'superuser_email': beszel_owner ~ '@monitor.invalid',
+          'superuser_password': edge_secrets.beszel_user_password,
+          'provider': {'clientId': 'beszel', 'clientSecret': edge_secrets.authelia_client_secret_beszel,
+                       'authURL': 'https://' ~ authelia_public_hostname ~ '/api/oidc/authorization',
+                       'tokenURL': 'https://' ~ authelia_public_hostname ~ '/api/oidc/token',
+                       'userInfoURL': 'https://' ~ authelia_public_hostname ~ '/api/oidc/userinfo', 'displayName': 'SSO'},
+          'owner_email': beszel_owner ~ '@monitor.invalid',
+          'owner_sub': (_beszel_owner_sub.stdout | trim) if _beszel_owner_sub.rc == 0 else none} | to_json }}
+  register: _beszel_setup
+  changed_when: _beszel_setup.stdout is search('updated|created|deleted [1-9]')
+  failed_when: _beszel_setup.rc not in [0, 3]
+  no_log: true
+  when: not ansible_check_mode
+
+- name: "Would run: Beszel's OIDC provider and the owner's subject link"
+  ansible.builtin.debug:
+    msg: "would run: edge-beszel-setup (the users collection's OIDC provider, the owner's one identity link)"
+  when: ansible_check_mode
+  changed_when: true
+
+- name: Beszel setup summary
+  ansible.builtin.debug:
+    msg: "{{ _beszel_setup.stdout_lines | default([]) }}"
+  when: not ansible_check_mode
+
+- name: Say why nobody can log in to Beszel yet
+  ansible.builtin.debug:
+    msg: "no SSO subject for the Beszel owner yet: log in to any SSO app once, then deploy again"
+  when: _beszel_setup.rc | default(0) == 3
+
 - name: Does the running Caddy read the Caddyfile on disk?
   ansible.builtin.shell: |
     set -o pipefail

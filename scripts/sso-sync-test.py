@@ -175,7 +175,7 @@ class Base(unittest.TestCase):
                          "FAKE_EXPORT": self.export, **self.fake_env})
         if stdin is None:
             stdin = {"admin_password": ADMIN_PW} | ({"bind_password": BIND_PW} if args[0] == "ensure" else {})
-        common = ["--lldap-url", self.lldap.url, "--compose", "/srv/edge/compose.yml"]
+        common = ["--lldap-url", self.lldap.url] + ([] if args[0] == "sub" else ["--compose", "/srv/edge/compose.yml"])
         r = subprocess.run([sys.executable, str(SCRIPT), args[0], *common, *args[1:]], capture_output=True, text=True,
                            env=env, timeout=60, input=stdin if isinstance(stdin, str) else json.dumps(stdin))
         self.assertNotIn("Traceback", r.stderr)
@@ -511,6 +511,26 @@ SVC_PW, SVC2_PW = "-xSvcOkFakeSecret0123456789", "-xSvcTwoFakeSecret0123456789"
 
 def account(uid, groups=("lldap_strict_readonly",), email=None):
     return user(uid, groups, email=email or f"{uid}@{DOMAIN}")
+
+
+class Sub(Base):
+    def test_sub_prints_attribute(self):
+        fake = self.serve(lldap_state(GROUPS, GOOD_ATTR, [user("ops_admin", ["sso_people"], SUB_A), user("bob", ["sso_people"], SUB_B)]))
+        r = self.run_sync("sub", "--user", "Ops_Admin")
+        self.assertEqual((r.returncode, r.stdout, r.stderr), (0, SUB_A + "\n", ""))
+        self.assertEqual((fake.mutations, self.docker_calls()), ([], []))
+
+    def test_sub_absent_exits_3(self):
+        for users, name in (([user("ops_admin", ["sso_people"])], "ops_admin"), ([user("bob", ["sso_people"], SUB_B)], "ops_admin")):
+            with self.subTest(name=name, users=[u["id"] for u in users]):
+                fake = self.serve(lldap_state(GROUPS, GOOD_ATTR, users))
+                r = self.run_sync("sub", "--user", name)
+                self.assertEqual((r.returncode, r.stdout), (3, ""), r.stderr)
+                self.assertIn(name, r.stderr)
+                self.assertEqual((fake.mutations, self.docker_calls()), ([], []))
+                self.assertNoValues(r, SUB_B)
+                fake.close()
+                self.lldap = None
 
 
 class DirectoryAccounts(Base):

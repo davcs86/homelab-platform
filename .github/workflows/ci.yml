@@ -69,6 +69,8 @@ jobs:
         run: python3 scripts/authelia-config-test.py
       - name: SSO sync - lldap ensure and sub reconcile (fake lldap GraphQL, fake docker)
         run: python3 scripts/sso-sync-test.py
+      - name: Beszel setup - OIDC provider and the owner's subject link (fake PocketBase)
+        run: python3 scripts/beszel-setup-test.py
       - name: Backup scripts and units; a tenant's snapshot under writes, as root in a Docker-like tree
         env:
           EDGE_BACKUP_TEST_REQUIRE_ROOT: "1"

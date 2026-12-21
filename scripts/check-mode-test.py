@@ -86,6 +86,8 @@ MUTATING = {
     (R("stack"), "Restart Authelia"),
     (R("stack"), "Create the Beszel container and its volume"),
     (R("stack"), "Restart Beszel"),
+    (R("stack"), "The Beszel owner's SSO subject"),  # reads only, but the installed script may predate `sub`
+    (R("stack"), "Beszel's OIDC provider and the owner's subject link"),
     (R("stack"), "Restart Caddy"),
     (R("stack"), "Create missing headscale users"),
     (R("stack"), "Restart Caddy to restart issuance"),
