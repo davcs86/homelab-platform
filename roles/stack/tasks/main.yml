@@ -309,6 +309,17 @@
     fail_msg: "platform.sops.yaml: beszel_user_password is missing, empty, or holds a quote, backslash or line break"
     quiet: true
 
+# The setup step names clientId 'beszel' and its secret authelia_client_secret_beszel: Authelia must serve that client.
+- name: The Beszel OIDC client is registered with a group
+  ansible.builtin.assert:
+    that:
+      - authelia_oidc_clients | selectattr('id', 'equalto', 'beszel') | list | length == 1
+      - authelia_oidc_clients | selectattr('id', 'equalto', 'beszel') | map(attribute='group', default='') | select | list | length == 1
+    fail_msg: >-
+      authelia_oidc_clients needs exactly one client with id: beszel and a group (the monitor group, e.g. group: monitor),
+      kind: web and redirect_uris for monitor_public_hostname, as examples/instance/inventory/group_vars/all/main.yml shows
+    quiet: true
+
 - name: Beszel environment
   ansible.builtin.template:
     src: beszel.env.j2

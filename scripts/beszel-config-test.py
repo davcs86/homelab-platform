@@ -270,6 +270,27 @@ class SetupWiring(unittest.TestCase):
                     self.assertIs(ENV.compile_expression(fail["when"])(**{reg: {"rc": rc}}, ansible_check_mode=False), stops)
                 self.assertFalse(ENV.compile_expression(fail["when"])(**{reg: {}}, ansible_check_mode=True))
 
+    CLIENT = "The Beszel OIDC client is registered with a group"
+
+    def test_the_setup_client_is_registered_before_the_setup(self):
+        """The setup's stdin names clientId 'beszel' and authelia_client_secret_beszel: Authelia must have that client."""
+        names = [t.get("name") for t in TASKS]
+        self.assertLess(names.index(self.CLIENT), names.index("Start the stack"))
+        self.assertLess(names.index(self.CLIENT), names.index(self.SETUP))
+        a = task(self.CLIENT)["ansible.builtin.assert"]
+        self.assertIn("authelia_oidc_clients", a["fail_msg"])
+        self.assertIn("id: beszel", a["fail_msg"])
+        self.assertNotIn("{{", a["fail_msg"])
+        env = jinja2.Environment()
+        ok = lambda clients: all(env.compile_expression(c)(authelia_oidc_clients=clients) for c in a["that"])  # noqa: E731
+        good = {"id": "beszel", "kind": "web", "group": "monitor"}
+        self.assertTrue(ok(V["authelia_oidc_clients"]))
+        self.assertTrue(ok([{"id": "other", "group": "x"}, good]))
+        for bad in ([], [{"id": "other", "group": "monitor"}], [{"id": "beszel", "kind": "web"}],
+                    [{**good, "group": ""}], [{**good, "group": None}], [good, good]):
+            with self.subTest(bad=bad):
+                self.assertFalse(ok(bad))
+
     def test_the_setup_input(self):
         t = task(self.SETUP)
         self.assertEqual(t["ansible.builtin.command"]["argv"], ["python3", "/usr/local/sbin/edge-beszel-setup"])
