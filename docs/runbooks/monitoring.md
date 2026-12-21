@@ -1,0 +1,71 @@
+# Monitoring (Beszel)
+
+Host metrics for every machine, in one hub. Names and values are the example instance's; `<domain>` is yours.
+
+| Piece | Where | Reached via |
+|---|---|---|
+| Hub (core service `beszel`, PocketBase inside) | the edge, `127.0.0.1:<beszel_port>` | `monitor.public.<domain>` (browser, SSO) and `monitor.private.<domain>` (agents; only `/api/beszel/agent-connect`) |
+| Push agent (`edge-01`, `pve-1`, `db-1`, `backup`) | each machine, systemd `beszel-agent` | dials `https://monitor.private.<domain>` with its token |
+| Pull agent (`llm-1`) | each machine, systemd `beszel-agent`, listening on its tailnet IPv4 `:45876` | the hub dials it over the tailnet with SSH, key `beszel_hub_key` |
+
+Login is Authelia OIDC only (`docs/decisions.md` § Beszel). Gatus probes `monitor-public` and `monitor-private`.
+Hub history lives in the Docker volume `edge_beszel-data` and is **not backed up** (`recovery.md` § Beszel).
+
+## Who may log in
+
+The owner is `beszel_owner` in the inventory. Add that lldap person to the lldap group `monitor` (the OIDC client's
+`group`). Nobody else gets an account: the hub has no signup, and only the owner's `sub` is linked.
+
+**First login.** The link needs the owner's Authelia `sub`, which exists only after the owner has signed in to any SSO app
+once. Before that, deploy succeeds and prints `no SSO subject for the Beszel owner yet: log in to any SSO app once, then
+deploy again`. Sign in somewhere, run **deploy** (`tailnet`), then open `https://monitor.public.<domain>`.
+
+## Add a system
+
+1. Instance inventory: a `beszel_systems` entry `{name, mode: push|pull}`. Push: a `site` if its secrets live in a node
+   file. Pull: `hub_address_var`, the variable that holds the machine's tailnet IPv4 for its agent to listen on (the home
+   playbook reads it). The name is the machine's inventory name; for a pull system it is also its headscale `given_name`.
+2. **init-secrets** with `fill_missing`: adds `beszel_token_<name>` and `beszel_fingerprint_<name>` (push) to the file that
+   owns them: the platform file for an edge host, `nodes/<site>/heartbeat.sops.yaml` for a system with a `site`,
+   `home.sops.yaml` otherwise. Pull systems hold neither.
+3. Pull only: a policy grant from `tag:edge` to the machine on `tcp:45876`, then deploy the policy.
+4. **deploy** (`tailnet`): the hub's `config.yml` now lists the system. A push system whose token no loaded SOPS file
+   holds is left out and the deploy says which one; a pull system not yet on the tailnet likewise. Both come back on the
+   next deploy that can see them. Left out means dropped from the hub, with its history.
+5. Converge the machine: `site.yml` for the edge, the home playbooks (homelab-proxmox) for the rest. The `backup` host is
+   the exception: its agent is installed and upgraded by hand (homelab-proxmox `docs/runbooks/home-side.md`).
+
+## Hub key
+
+`init-secrets` generates `beszel_hub_key` and prints the public line. Commit it as `beszel_hub_public_key` in the
+inventory: deploy fails if the two halves differ, and agents trust only that public key. If you lost the line:
+`sops decrypt --extract '["beszel_hub_key"]' instance/secrets/platform.sops.yaml | ssh-keygen -y -f /dev/stdin`.
+
+## Rebuilt machine
+
+Nothing to reset. A push agent reads its fingerprint from SOPS, not from the new host, so the hub accepts it under the
+old system. Converge the machine again; its token and fingerprint are already in SOPS. A rebuilt **edge** loses the hub
+volume: `recovery.md` § Beszel.
+
+## Rotate a token
+
+1. In the file that owns it (step 2 above), set a new UUID:
+   `sops set <file> '["beszel_token_<name>"]' '"<uuid>"'`.
+2. **deploy** (`tailnet`): the hub takes the new token.
+3. Converge the machine (the `backup` host: by hand, as its agent is).
+
+The system reports nothing between steps 2 and 3. Leave the fingerprint alone: it pins the system's identity.
+
+## Rotate the superuser password
+
+The superuser is the owner's `<beszel_owner>@monitor.invalid` account. `USER_PASSWORD` applies only at the hub's first
+start, so changing `beszel_user_password` in SOPS alone does nothing to the running hub, and **deploy** would then fail to
+log in. Set the new password in the hub first, on the edge:
+
+```sh
+sudo docker compose -f /opt/edge/compose.yml exec beszel /beszel superuser upsert <beszel_owner>@monitor.invalid '<new password>'
+```
+
+then `sops set instance/secrets/platform.sops.yaml '["beszel_user_password"]' '"<new password>"'` and **deploy**. The
+password is visible in the edge's process list while the command runs. It may not contain `'`, `\` or a line break
+(deploy asserts it). The account has no password login on the public name: only the deploy script uses it, on `127.0.0.1`.

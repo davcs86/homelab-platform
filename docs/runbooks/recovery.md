@@ -91,6 +91,13 @@ The restored copy is as old as the archive: Authelia loses second factors enroll
 lldap loses people and password changes. Undo and clean up the `*.pre-restore` files as in § Restore a tenant's database
 (deploy instead of `start`), and delete the decrypted file from the edge and your workstation: it holds credentials.
 
+## Beszel
+
+Hub history (the volume `edge_beszel-data`) is not in the backup archive. After a lost volume or a rebuilt edge, run
+**deploy** (`tailnet`): it writes the hub key and `config.yml` (the systems), sets the OIDC provider and re-links the
+owner (first start creates the owner from `USER_EMAIL`/`USER_PASSWORD` in SOPS). The agents reconnect by themselves;
+the history is gone. If the owner has no SSO subject yet, see `monitoring.md` § Who may log in.
+
 ## Stack missing after a reboot
 
 **node-admin → `diagnose-boot`** (read-only) writes to the run's Summary: reboots, expected vs running services, each
