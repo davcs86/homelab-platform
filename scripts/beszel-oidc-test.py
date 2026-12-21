@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The pinned Beszel hub with the deploy's env and config.yml, a mock OIDC IdP and scripts/beszel_setup.py (plan Task 8,
 Review Focus 1, 2 and 4; the spec's § Spike as CI): only the linked `sub` reaches the owner, before and after a restart;
-then the pinned agent binary proves the pinned fingerprint wins over the machine. Runs on the example instance.
+then the pinned agent binary proves the pinned fingerprint file wins over the host-derived one. Runs on the example instance.
 BESZEL_OIDC_TEST_REQUIRE_DOCKER=1 turns a skip for want of Docker or the pinned image into a failure."""
 import hashlib
 import importlib.util
@@ -40,6 +40,9 @@ IMAGE, AGENT_VERSION, AGENT_SHA256 = PINS["beszel_hub_image"], PINS["beszel_agen
 AGENT_URL = f"https://github.com/henrygd/beszel/releases/download/v{AGENT_VERSION}/beszel-agent_linux_amd64.tar.gz"
 REQUIRE = flag("BESZEL_OIDC_TEST_REQUIRE_DOCKER")
 SETUP = ROOT / "scripts/beszel_setup.py"
+# The pinned hub's refusals, measured: an unlinked identity meets the users collection's nil create rule.
+NO_CREATE = "Only superusers can perform this action."
+NO_PASSWORD = "The collection is not configured to allow password authentication."
 SUPERUSERS_ID = "pbc_3142635823"  # Caddy hides the superuser collection by this id: a pin that changes it must fail here
 OWNER_EMAIL = cfg.OWNER_EMAIL
 REAL_EMAIL = f"{cfg.V['beszel_owner']}@{cfg.V['domain']}"  # the owner's address at the IdP, never the hub's
@@ -84,7 +87,7 @@ class IdP:
     """Mock OIDC IdP: the token endpoint answers access_token = code, userinfo answers the claims registered for it."""
 
     def __init__(self):
-        self.claims, self.token_requests = {}, []
+        self.claims, self.token_requests, self.hits = {}, [], {}
         idp = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -105,6 +108,8 @@ class IdP:
                 form = urllib.parse.parse_qs(self.rfile.read(int(self.headers.get("Content-Length", 0))).decode())
                 code = form.get("code", [""])[0]
                 idp.token_requests.append(form)
+                if code in idp.hits:
+                    idp.hits[code]["token"] += 1
                 if code not in idp.claims:
                     return self.reply(400, {"error": "invalid_grant"})
                 self.reply(200, {"access_token": code, "token_type": "Bearer", "expires_in": 300})
@@ -113,6 +118,7 @@ class IdP:
                 token = self.headers.get("Authorization", "").removeprefix("Bearer ")
                 if self.path != "/userinfo" or token not in idp.claims:
                     return self.reply(401, {})
+                idp.hits[token]["userinfo"] += 1
                 self.reply(200, idp.claims[token])
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
@@ -122,19 +128,21 @@ class IdP:
     def code_for(self, sub, email, verified):
         code = secrets.token_hex(16)
         self.claims[code] = {"sub": sub, "email": email, "email_verified": verified, "name": "Someone"}
+        self.hits[code] = {"token": 0, "userinfo": 0}
         return code
 
 
 class Hub:
-    """HTTP to the hub on 127.0.0.1. Each call claims its own client address through X-Forwarded-For, which beszel_setup.py
-    makes the trusted header: the test's sign-ins never share the hub's per-client limit (10 per minute)."""
+    """HTTP to the hub on 127.0.0.1. Each call claims its own client address as the RIGHTMOST X-Forwarded-For entry, the one
+    beszel_setup.py makes the hub trust (useLeftmostIP false): once it ran, no two sign-ins share the per-client limit (10 per
+    minute). The leftmost entry is one fixed address, so a hub keying on it would put every sign-in in one bucket."""
 
     def __init__(self, port):
         self.url, self.token, self.n = f"http://127.0.0.1:{port}", None, 0
 
     def call(self, method, path, body=None, auth=True):
         self.n += 1
-        headers = {"Content-Type": "application/json", "X-Forwarded-For": f"198.51.100.{self.n % 250 + 1}, 203.0.113.{self.n // 250 + 1}"}
+        headers = {"Content-Type": "application/json", "X-Forwarded-For": f"192.0.2.1, 198.18.{self.n // 250}.{self.n % 250 + 1}"}
         if auth and self.token:
             headers["Authorization"] = self.token
         data = None if body is None else json.dumps(body).encode()
@@ -197,14 +205,6 @@ def agent_binary(cache):
             raise AssertionError("beszel-agent in the tarball is not a regular file")
         t.extract(member, out, filter="data")
     return out / "beszel-agent"
-
-
-def uts_wrapper():
-    """argv that runs a command under its own hostname (a UTS namespace), or None where this machine allows none."""
-    for prefix in (["unshare", "--uts"], ["unshare", "--uts", "--map-root-user"]):
-        if shutil.which("unshare") and subprocess.run(prefix + ["hostname", "probe"], capture_output=True, env=child_env()).returncode == 0:
-            return prefix
-    return None
 
 
 S = {}  # the one hub this module starts, shared by both classes
@@ -283,7 +283,7 @@ def oauth2(sub, email, verified):
     status, body = S["hub"].call("POST", "/api/collections/users/auth-with-oauth2",
                                  {"provider": "oidc", "code": code, "codeVerifier": verifier,
                                   "redirectURL": f"https://{cfg.V['monitor_public_hostname']}/api/oauth2-redirect"}, auth=False)
-    return status, body, verifier
+    return status, body, verifier, code
 
 
 def summary(body):
@@ -310,20 +310,23 @@ class SubjectLinking(unittest.TestCase):
 
     def sign_ins(self):
         owner = self.owner()
-        status, body, verifier = oauth2(OWNER_SUB, REAL_EMAIL, True)
+        status, body, verifier, code = oauth2(OWNER_SUB, REAL_EMAIL, True)
         self.assertEqual(status, 200, summary(body))
+        self.assertEqual(S["idp"].hits[code], {"token": 1, "userinfo": 1})
         self.assertEqual((body["record"]["id"], body["record"]["email"]), (owner["id"], OWNER_EMAIL))
         self.assertEqual(S["idp"].token_requests[-1].get("code_verifier"), [verifier])  # PKCE reached the IdP
         for name, sub, email, verified in (("an unrelated email", "unlinked-a", "someone@unrelated.example.com", True),
                                            ("the owner's real email, verified", "unlinked-b", REAL_EMAIL, True),
                                            ("the hub's .invalid owner email, unverified", "unlinked-c", OWNER_EMAIL, False)):
             with self.subTest(f"unlinked sub with {name}"):
-                status, body, _ = oauth2(sub, email, verified)
-                self.assertGreaterEqual(status, 400, summary(body))
+                status, body, _, code = oauth2(sub, email, verified)
+                # PocketBase fetched this identity, found no link, and refused to create a user (no create rule): never a 429.
+                self.assertEqual((status, (body or {}).get("message")), (403, NO_CREATE), summary(body))
+                self.assertEqual(S["idp"].hits[code], {"token": 1, "userinfo": 1})
                 print(f"  unlinked sub with {name}: HTTP {status}", file=sys.stderr)
         status, body = S["hub"].call("POST", "/api/collections/users/auth-with-password",
                                      {"identity": OWNER_EMAIL, "password": S["env"]["USER_PASSWORD"]}, auth=False)
-        self.assertGreaterEqual(status, 400, "password sign-in")
+        self.assertEqual((status, (body or {}).get("message")), (403, NO_PASSWORD), "password sign-in")
         print(f"  password sign-in: HTTP {status}", file=sys.stderr)
         self.one_user_one_link()
 
@@ -361,8 +364,8 @@ class SubjectLinking(unittest.TestCase):
 
 @unittest.skipUnless(REQUIRE or docker_ready(), "docker is required")
 class FingerprintPinning(unittest.TestCase):
-    """A push system's token plus the pinned fingerprint is its identity: a rebuilt machine (other hostname, fresh DATA_DIR)
-    holding the same fingerprint is the same system; one without the file is refused (Review Focus 4)."""
+    """The pinned fingerprint file wins over the host-derived value (Review Focus 4): agents with fresh DATA_DIRs holding the
+    file are accepted as the push system; one without it derives host.HostID()'s value, a different one, and is refused."""
 
     @classmethod
     def setUpClass(cls):
@@ -370,7 +373,6 @@ class FingerprintPinning(unittest.TestCase):
         cache.mkdir(exist_ok=True)
         cls.binary = agent_binary(cache)
         cls.addClassCleanup(shutil.rmtree, cls.binary.parent, True)
-        cls.uts = uts_wrapper()
         cls.agents = []
         cls.addClassCleanup(cls.stop_all)
         superuser_login()
@@ -384,6 +386,7 @@ class FingerprintPinning(unittest.TestCase):
                 proc.wait(10)
 
     def start_agent(self, name, fingerprint):
+        """An agent with a fresh DATA_DIR: holding the pinned fingerprint file, or none (it derives one from this host)."""
         d = Path(tempfile.mkdtemp(prefix=f"beszel-agent-{name}-", dir=S["base"]))
         (d / "data").mkdir(mode=0o700)
         if fingerprint:
@@ -394,11 +397,8 @@ class FingerprintPinning(unittest.TestCase):
         (d / "token").chmod(0o600)
         env = child_env({"HUB_URL": S["hub"].url, "KEY_FILE": str(d / "key"), "TOKEN_FILE": str(d / "token"),
                          "DATA_DIR": str(d / "data"), "DISABLE_SSH": "true"})
-        argv = [str(self.binary)]
-        if self.uts:
-            argv = self.uts + ["sh", "-c", 'hostname "$0" && exec "$@"', name] + argv
         log = open(d / "agent.log", "w")
-        proc = subprocess.Popen(argv, env=env, stdout=log, stderr=subprocess.STDOUT)
+        proc = subprocess.Popen([str(self.binary)], env=env, stdout=log, stderr=subprocess.STDOUT)
         log.close()
         self.agents.append((proc, d / "agent.log"))
         return proc, d / "agent.log"
@@ -420,29 +420,20 @@ class FingerprintPinning(unittest.TestCase):
         except AssertionError as e:
             raise AssertionError(f"{e}; agent log tail:\n{log.read_text()[-1500:]}") from None
 
-    def hostname(self):
-        return S["hub"].records("system_details", f'system="{self.record["id"]}"')
-
     def test_pinned_fingerprint_survives_a_rebuild_and_a_missing_one_is_refused(self):
         a, log_a = self.start_agent("beszel-test-a", FINGERPRINT)
         self.wait_status("up", 60, log_a)
         self.assertEqual(self.fingerprints(), [FINGERPRINT])
-        if self.uts:
-            wait_for("system_details of agent a", lambda: [x["hostname"] for x in self.hostname()] == ["beszel-test-a"], 30)
         self.stop(a)
         self.wait_status("down", 30, log_a)
 
-        b, log_b = self.start_agent("beszel-test-b", FINGERPRINT)  # a rebuilt machine: another hostname, a fresh DATA_DIR
+        b, log_b = self.start_agent("beszel-test-b", FINGERPRINT)  # a rebuilt machine: a fresh DATA_DIR, the pinned file
         self.wait_status("up", 60, log_b)
         self.assertEqual(self.fingerprints(), [FINGERPRINT])
-        if self.uts:
-            wait_for("system_details of agent b", lambda: [x["hostname"] for x in self.hostname()] == ["beszel-test-b"], 30)
-        print(f"  agents a and b ran under {'their own hostnames' if self.uts else 'this machine hostname (no UTS namespace)'}",
-              file=sys.stderr)
         self.stop(b)
         self.wait_status("down", 30, log_b)
 
-        c, log_c = self.start_agent("beszel-test-c", None)  # no fingerprint file: derived from this machine
+        c, log_c = self.start_agent("beszel-test-c", None)  # no file: host.HostID()-derived, the same host as a and b
         wait_for("agent c refused for a fingerprint mismatch", lambda: "fingerprint mismatch" in log_c.read_text(), 45)
         self.assertEqual(self.system()["status"], "down")
         self.assertEqual(self.fingerprints(), [FINGERPRINT])
