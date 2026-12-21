@@ -14,7 +14,15 @@ refuse() {
 
 repo_root="$(git -C "$PLATFORM_INSTANCE_DIR" rev-parse --show-toplevel)"
 workflows="${repo_root}/.github/workflows"
-releases="$(gh api "repos/${PLATFORM_REPOSITORY}/releases?per_page=100")" || refuse "could not list ${PLATFORM_REPOSITORY}'s releases"
+# Every page: with more than 100 releases younger than the cooldown, the one to pin is not on the first.
+releases="[]" page=1
+while :; do
+  batch="$(gh api "repos/${PLATFORM_REPOSITORY}/releases?per_page=100&page=${page}")" || refuse "could not list ${PLATFORM_REPOSITORY}'s releases"
+  releases="$(python3 -c 'import json, sys; print(json.dumps(json.loads(sys.argv[1]) + json.loads(sys.argv[2])))' "$releases" "$batch")" \
+    || refuse "the releases list is not JSON"
+  [ "$(python3 -c 'import json, sys; print(len(json.loads(sys.argv[1])))' "$batch")" -eq 100 ] || break
+  page=$((page + 1))
+done
 tag="$(python3 scripts/bump_platform.py pick --now "$(date +%s)" --tag "${TAG:-}" <<<"$releases")" || refuse "no release to pin"
 if [ -z "$tag" ]; then
   echo "No platform release is out the cooldown yet; nothing to propose." | tee -a "$GITHUB_STEP_SUMMARY"

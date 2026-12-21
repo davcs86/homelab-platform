@@ -158,8 +158,10 @@ import json, os, sys
 with open(os.environ["FAKE_LOG"], "a") as f:
     f.write(json.dumps(sys.argv[1:]) + "\\n")
 a = sys.argv[1:]
-if a[:1] == ["api"] and a[1].endswith("/releases?per_page=100"):
-    print(os.environ["FAKE_RELEASES"])
+if a[:1] == ["api"] and "/releases?per_page=100&page=" in a[1]:
+    pages = json.loads(os.environ["FAKE_RELEASES"])
+    n = int(a[1].rsplit("=", 1)[1])
+    print(json.dumps(pages[n - 1] if n <= len(pages) else []))
 elif a[:1] == ["api"] and "/commits/" in a[1]:
     print(os.environ["FAKE_COMMIT"])
 elif a[:2] == ["pr", "list"]:
@@ -178,7 +180,7 @@ TOKEN = "github_pat_SECRET_VALUE"
 
 
 class Script(unittest.TestCase):
-    def run_script(self, files=None, token=TOKEN, tag="", prs="[]", releases=None):
+    def run_script(self, files=None, token=TOKEN, tag="", prs="[]", releases=None, pages=None):
         d = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, d)
         repo, bin_ = d / "repo", d / "bin"
@@ -199,7 +201,8 @@ class Script(unittest.TestCase):
             f.write_text("")
         env = tenant_test_vars.instance_env({
             "PATH": f"{bin_}:{caller_path()}", "REAL_GIT": shutil.which("git"), "FAKE_LOG": str(self.log), "FAKE_PUSH_LOG": str(self.pushes),
-            "FAKE_RELEASES": json.dumps(releases or [release("v0.2.6", 20, int(time.time())), release("v0.2.5", 40, int(time.time()))]), "FAKE_COMMIT": NEW,
+            "FAKE_RELEASES": json.dumps(pages or [releases or [release("v0.2.6", 20, int(time.time())), release("v0.2.5", 40, int(time.time()))]]),
+            "FAKE_COMMIT": NEW,
             "FAKE_PR_LIST": prs, "GH_TOKEN": token, "TAG": tag, "PLATFORM_REPOSITORY": REPO, "GITHUB_REPOSITORY": "owner/repo",
             "GITHUB_STEP_SUMMARY": str(summary), "RUNNER_TEMP": str(d)})
         env["PLATFORM_INSTANCE_DIR"] = str(repo)
@@ -231,6 +234,16 @@ class Script(unittest.TestCase):
         self.assertEqual(sorted(line.split("|")[0].strip() for line in shown.splitlines()[2:-1]),
                          [f".github/workflows/{n}" for n in ("app-host.yml", "db-host.yml", "deploy.yml", "verify.yml")])
 
+    def test_a_release_past_the_first_hundred_is_still_found(self):
+        now = int(time.time())
+        young = [release(f"v0.3.{i}", 1, now) for i in range(100)]
+        r = self.run_script(pages=[young, [release("v0.2.6", 20, now), release("v0.2.5", 40, now)]])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        (create,) = [c for c in self.calls() if c[:2] == ["pr", "create"]]
+        self.assertEqual(create[create.index("--title") + 1], "Bump the platform to v0.2.6")
+        listed = [c[1] for c in self.calls() if c[:1] == ["api"] and "/releases?" in c[1]]
+        self.assertEqual(listed, [f"repos/{REPO}/releases?per_page=100&page={n}" for n in (1, 2)])
+
     def test_up_to_date_or_already_proposed_or_rejected_pushes_nothing(self):
         title = "Bump the platform to v0.2.6"
         pr = {"number": 3, "url": "u", "title": title, "isCrossRepository": False}
@@ -256,7 +269,7 @@ class Script(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("No platform release is out the cooldown yet", r.stdout)
         self.assertEqual(self.pushes.read_text(), "")
-        self.assertEqual([c[1] for c in self.calls()], [f"repos/{REPO}/releases?per_page=100"])
+        self.assertEqual([c[1] for c in self.calls()], [f"repos/{REPO}/releases?per_page=100&page=1"])
 
     def test_bad_inputs_are_refused_before_any_write(self):
         for kwargs in ({"tag": "v1; rm -rf /"}, {"tag": "v0.2.9"}):
