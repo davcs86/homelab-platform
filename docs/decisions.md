@@ -37,8 +37,10 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
     machine needs no reset on the hub. The cost: it is no hardware binding; whoever holds a system's token and fingerprint
     can send false metrics for that system. Pull systems hold neither (the hub dials them with its key).
   - **The hub deletes every system `config.yml` does not list, with its history.** A headscale read failure therefore leaves
-    `config.yml` as it is; a push system whose token no loaded SOPS file holds is left out with a message naming it. Accepted
-    cost: that system drops off the hub and loses its history until a deploy that loads the token. Hub history is not backed up.
+    `config.yml` as it is (headscale is read after the stack starts, so a first deploy writes it); a push system whose token
+    no loaded SOPS file holds is listed without `token:`, with a message naming it: the hub keeps an existing system's
+    token and history, and a new one stays pending with a random token (`SyncSystems`, verified on the pinned hub). Hub
+    history is not backed up.
 - **Daily verify runs unattended.** Its external job has no `production` gate; its only secret is the
   `firewall:read` repo secret `DIGITALOCEAN_READ_TOKEN`. The tailnet job stays gated and manual-only.
 - **The tenant bump PRs (webhooks-mcp, commsgun, happybabytracker) are opened with the workflow token, not `PUSH_TOKEN`.** `PUSH_TOKEN` stays production-gated and

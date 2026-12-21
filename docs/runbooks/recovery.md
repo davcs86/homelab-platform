@@ -94,9 +94,10 @@ lldap loses people and password changes. Undo and clean up the `*.pre-restore` f
 ## Beszel
 
 Hub history (the volume `edge_beszel-data`) is not in the backup archive. After a lost volume or a rebuilt edge, run
-**deploy** (`tailnet`): it writes the hub key and `config.yml` (the systems), sets the OIDC provider and re-links the
-owner (first start creates the owner from `USER_EMAIL`/`USER_PASSWORD` in SOPS). The agents reconnect by themselves;
-the history is gone. If the owner has no SSO subject yet, see `monitoring.md` § Who may log in.
+**deploy** (`tailnet`) once: it writes the hub key, starts the stack, then writes `config.yml` (the systems; headscale is
+read after it is up, so one run suffices) and restarts the hub on it, sets the OIDC provider and re-links the owner (first
+start creates the owner from `USER_EMAIL`/`USER_PASSWORD` in SOPS). The agents reconnect by themselves; the history is
+gone. A push system whose token that deploy could not load comes back pending (`monitoring.md` § Add a system, step 4). If the owner has no SSO subject yet, see `monitoring.md` § Who may log in.
 
 ## Stack missing after a reboot
 
