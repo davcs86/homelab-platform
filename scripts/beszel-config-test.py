@@ -118,13 +118,20 @@ class Config(unittest.TestCase):
     def test_pull_system_without_an_address_is_left_out(self):
         self.assertEqual([s["name"] for s in systems({})], PUSH)
 
-    def test_push_system_without_a_loaded_token_is_left_out(self):
-        """A site's token is in its node file, which the edge loads only when the instance holds it (EDGE-06's shape)."""
+    def test_push_system_without_a_loaded_token_is_listed_without_one(self):
+        """A site's token is in its node file, which the edge loads only when the instance holds it (EDGE-06's shape).
+        The hub keeps an existing system's token when its entry has none, and gives a new one a random token
+        (SyncSystems, internal/hub/config/config.go): listed, the system and its history survive; left out, the hub deletes them."""
         missing = PUSH[1]
         s = Secrets(absent={f"beszel_token_{missing.replace('-', '_')}"})
-        self.assertEqual([x["name"] for x in systems(secrets=s)], [n for n in PUSH + PULL if n != missing])
-        self.assertEqual(task("Say why Beszel cannot watch a push system yet")["when"],
-                         "('beszel_token_' ~ item | replace('-', '_')) not in edge_secrets")
+        by_name = {x["name"]: x for x in systems(secrets=s)}
+        self.assertEqual(list(by_name), [x["name"] for x in V["beszel_systems"]])
+        self.assertEqual(by_name[missing], {"name": missing, "host": missing, "port": AGENT_PORT, "users": [OWNER_EMAIL]})
+        self.assertNotIn(f"beszel_token_{missing.replace('-', '_')}", s.read)
+        say = task("Say why Beszel lists a push system without its token")
+        self.assertEqual(say["when"], "('beszel_token_' ~ item | replace('-', '_')) not in edge_secrets")
+        self.assertIn("without a token", say["ansible.builtin.debug"]["msg"])
+        self.assertNotIn("leaves it out", say["ansible.builtin.debug"]["msg"])
 
     def test_an_unread_node_list_leaves_config_yml_as_it_is(self):
         """headscale down or its exec failing is no missing peer: rewriting would drop the pull systems and their history."""
@@ -149,7 +156,7 @@ class Config(unittest.TestCase):
         order = ["Start the stack", "Flush handlers so config changes apply before verification", self.NODES,
                  "Did headscale list its nodes for Beszel", "Say why the Beszel systems are left as they are",
                  "No Beszel pull system resolved yet", "Tailnet addresses of the Beszel pull systems",
-                 "Say why Beszel cannot watch a pull system yet", "Say why Beszel cannot watch a push system yet",
+                 "Say why Beszel cannot watch a pull system yet", "Say why Beszel lists a push system without its token",
                  "Beszel systems", "Beszel key and systems, on disk and as applied", "Restart Beszel on a key or systems change"]
         self.assertEqual([n for n in names if n in order], order)
         self.assertLess(names.index("Create the Beszel container and its volume"), names.index("Beszel hub key"))

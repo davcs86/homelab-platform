@@ -697,11 +697,11 @@
   when: _beszel_nodes_read
 
 # Prints a system's name only. A site's token is in nodes/<site>/heartbeat.sops.yaml, loaded only when the instance holds it.
-- name: Say why Beszel cannot watch a push system yet
+- name: Say why Beszel lists a push system without its token
   ansible.builtin.debug:
     msg: >-
-      {{ item }}: no SOPS file this deploy loaded holds its token: the hub leaves it out of its systems
-      until init-secrets (fill-missing) adds it and deploy runs again
+      {{ item }}: no SOPS file this deploy loaded holds its token: the hub lists it without a token (an existing system
+      keeps its token and history; a new one stays pending) until init-secrets (fill-missing) adds it and deploy runs again
   loop: "{{ beszel_systems | selectattr('mode', 'equalto', 'push') | map(attribute='name') | list }}"
   when: ('beszel_token_' ~ item | replace('-', '_')) not in edge_secrets
 
