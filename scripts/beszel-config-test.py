@@ -206,6 +206,71 @@ class Service(unittest.TestCase):
         self.assertIn("_beszel_hash.stdout_lines[0] != _beszel_hash.stdout_lines[1]", task("Restart Beszel on a key or systems change")["when"])
 
 
+class SetupWiring(unittest.TestCase):
+    """The deploy runs edge-sso-sync sub, then edge-beszel-setup, after the hub is healthy (plan Task 5)."""
+
+    PROBE, SETUP = "The Beszel owner's SSO subject", "Beszel's OIDC provider and the owner's subject link"
+
+    def test_order_after_the_healthy_hub(self):
+        names = [t.get("name") for t in TASKS]
+        order = ["Restart Beszel on a key or systems change", "Beszel setup script", self.PROBE, "Beszel owner subject summary",
+                 "Stop on a failed Beszel owner subject read", self.SETUP, "Beszel setup summary", "Stop on a failed Beszel setup",
+                 "Say why nobody can log in to Beszel yet"]
+        self.assertEqual([n for n in names if n in order], order)
+        self.assertLess(names.index("Start the stack"), names.index(self.PROBE))
+        self.assertEqual(task("Beszel setup script")["ansible.builtin.copy"],
+                         {"src": "{{ playbook_dir }}/../scripts/beszel_setup.py", "dest": "/usr/local/sbin/edge-beszel-setup",
+                          "owner": "root", "group": "root", "mode": "0700"})
+
+    def test_failures_print_a_summary_then_stop(self):
+        """no_log censors a failing task completely: the run never fails, its summary prints, then a fail task stops."""
+        for run, reg, summary, stop, shown in (
+                (self.PROBE, "_beszel_owner_sub", "Beszel owner subject summary", "Stop on a failed Beszel owner subject read",
+                 ["stderr_lines"]),
+                (self.SETUP, "_beszel_setup", "Beszel setup summary", "Stop on a failed Beszel setup", ["stdout_lines", "stderr_lines"])):
+            with self.subTest(run):
+                t = task(run)
+                self.assertEqual((t["no_log"], t["failed_when"], t["register"], t["when"]), (True, False, reg, "not ansible_check_mode"))
+                self.assertNotIn("environment", t)
+                self.assertNotIn("edge_secrets", __import__("json").dumps(t["ansible.builtin.command"]["argv"]))
+                msg = task(summary)["ansible.builtin.debug"]["msg"]
+                self.assertEqual(re.findall(reg + r"\.(\w+)", msg), shown)  # never the probe's stdout: it is the sub
+                self.assertNotIn("no_log", task(summary))
+                fail = task(stop)
+                self.assertIn("ansible.builtin.fail", fail)
+                self.assertEqual(fail["when"], f"{reg}.rc | default(1) not in [0, 3] and not ansible_check_mode")
+                for rc, stops in ((0, False), (3, False), (1, True), (2, True)):
+                    self.assertIs(ENV.compile_expression(fail["when"])(**{reg: {"rc": rc}}, ansible_check_mode=False), stops)
+                self.assertFalse(ENV.compile_expression(fail["when"])(**{reg: {}}, ansible_check_mode=True))
+
+    def test_the_setup_input(self):
+        t = task(self.SETUP)
+        self.assertEqual(t["ansible.builtin.command"]["argv"], ["python3", "/usr/local/sbin/edge-beszel-setup"])
+        env = jinja2.Environment(undefined=jinja2.StrictUndefined)
+        env.filters["to_json"] = ENV.filters["to_json"]
+        auth = f"https://{V['authelia_public_hostname']}/api/oidc"
+        for probe, sub in (({"rc": 0, "stdout": "sub-FAKE\n"}, "sub-FAKE"), ({"rc": 3, "stdout": ""}, None)):
+            doc = __import__("json").loads(env.from_string(t["ansible.builtin.command"]["stdin"]).render(
+                **V, edge_secrets=Secrets(), _beszel_owner_sub=probe))
+            self.assertEqual(doc, {
+                "url": f"http://127.0.0.1:{V['beszel_port']}", "superuser_email": OWNER_EMAIL,
+                "superuser_password": "beszel_user_password-FAKE", "owner_email": OWNER_EMAIL, "owner_sub": sub,
+                "provider": {"clientId": "beszel", "clientSecret": "authelia_client_secret_beszel-FAKE",
+                             "authURL": f"{auth}/authorization", "tokenURL": f"{auth}/token", "userInfoURL": f"{auth}/userinfo",
+                             "displayName": "SSO"}})
+        tests = jinja2.Environment()
+        tests.tests["search"] = lambda value, pattern: re.search(pattern, value) is not None  # Ansible's `search` test
+        changed = tests.compile_expression(t["changed_when"])
+        for rc, out, want in ((0, "provider: unchanged; proxy: unchanged; links: kept, deleted 0", False),
+                              (0, "provider: unchanged; proxy: updated; links: kept, deleted 0", True),
+                              (3, "provider: unchanged; proxy: unchanged; links: deleted 10", True),
+                              (0, "provider: unchanged; proxy: unchanged; links: created, deleted 0", True), (1, "", False)):
+            self.assertIs(bool(changed(_beszel_setup={"rc": rc, "stdout": out})), want, out)
+        say = task("Say why nobody can log in to Beszel yet")
+        self.assertEqual(say["ansible.builtin.debug"]["msg"],
+                         "no SSO subject for the Beszel owner yet: log in to any SSO app once, then deploy again")
+
+
 class SecretReads(unittest.TestCase):
     """The drift guard: the keys the hub's templates and tasks read are the ones secret_keys and core_secret_keys model."""
 

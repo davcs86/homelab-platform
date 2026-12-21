@@ -1266,7 +1266,10 @@ class Core(unittest.TestCase):
         rc, out = run_core(d / "work", d / "edge", home)
         self.assertEqual(rc, 0, out[-20000:] + unhealthy_logs())
         services = set(root_run(["docker", "compose", "-f", str(compose), "config", "--services"], home).stdout.split())
-        self.assertEqual(services, {"headscale", "caddy", "gatus", "ntfy", "lldap", "authelia"})
+        self.assertEqual(services, {"headscale", "caddy", "gatus", "ntfy", "lldap", "authelia", "beszel"})
+        # No one has logged in through SSO here: the hub gets its provider and trusted proxy, and no identity link.
+        self.assertIn("provider: updated; proxy: updated; links: deleted 0", out)
+        self.assertIn("no SSO subject for the Beszel owner yet", out)
         first = core_containers()
         time.sleep(30)  # a crash loop shows as a new StartedAt or a restart count
         second = core_containers()

@@ -111,7 +111,8 @@ CREATES = {(R("base"), "Swapfile"): "creates: /swapfile", (R("backup"), "Restore
 # Modules that read a result check mode leaves empty: skipped with what they depend on.
 DEPENDENT_MODULES = {(R("deploy_key"), "Encrypt into the instance (recipients come from its .sops.yaml)")}
 # A failed run's guard on a result check mode leaves empty: the guard is skipped with the run.
-GUARDS = {(R("stack"), "Stop on a failed lldap ensure"), (R("stack"), "Stop on a failed sub reconcile")}
+GUARDS = {(R("stack"), "Stop on a failed lldap ensure"), (R("stack"), "Stop on a failed sub reconcile"),
+          (R("stack"), "Stop on a failed Beszel owner subject read"), (R("stack"), "Stop on a failed Beszel setup")}
 
 
 def walk(tasks):

@@ -763,7 +763,7 @@
     stdin: "{{ {'admin_password': edge_secrets.lldap_admin_password} | to_json }}"
   register: _beszel_owner_sub
   changed_when: false
-  failed_when: _beszel_owner_sub.rc not in [0, 3]
+  failed_when: false
   no_log: true
   when: not ansible_check_mode
 
@@ -772,6 +772,16 @@
     msg: "would run: edge-sso-sync sub (the Beszel owner's sso-sub, hidden)"
   when: ansible_check_mode
   changed_when: true
+
+# stderr only: stdout is the sub.
+- name: Beszel owner subject summary
+  ansible.builtin.debug:
+    msg: "{{ _beszel_owner_sub.stderr_lines | default([]) }}"
+
+- name: Stop on a failed Beszel owner subject read
+  ansible.builtin.fail:
+    msg: "sso_sync.py sub exited {{ _beszel_owner_sub.rc | default('without running') }}: see the summary above"
+  when: _beszel_owner_sub.rc | default(1) not in [0, 3] and not ansible_check_mode
 
 - name: Beszel's OIDC provider and the owner's subject link
   ansible.builtin.command:
@@ -786,8 +796,8 @@
           'owner_email': beszel_owner ~ '@monitor.invalid',
           'owner_sub': (_beszel_owner_sub.stdout | trim) if _beszel_owner_sub.rc == 0 else none} | to_json }}
   register: _beszel_setup
-  changed_when: _beszel_setup.stdout is search('updated|created|deleted [1-9]')
-  failed_when: _beszel_setup.rc not in [0, 3]
+  changed_when: _beszel_setup.rc | default(1) in [0, 3] and _beszel_setup.stdout is search('updated|created|deleted [1-9]')
+  failed_when: false
   no_log: true
   when: not ansible_check_mode
 
@@ -799,8 +809,12 @@
 
 - name: Beszel setup summary
   ansible.builtin.debug:
-    msg: "{{ _beszel_setup.stdout_lines | default([]) }}"
-  when: not ansible_check_mode
+    msg: "{{ _beszel_setup.stdout_lines | default([]) + _beszel_setup.stderr_lines | default([]) }}"
+
+- name: Stop on a failed Beszel setup
+  ansible.builtin.fail:
+    msg: "beszel_setup.py exited {{ _beszel_setup.rc | default('without running') }}: see the summary above"
+  when: _beszel_setup.rc | default(1) not in [0, 3] and not ansible_check_mode
 
 - name: Say why nobody can log in to Beszel yet
   ansible.builtin.debug:

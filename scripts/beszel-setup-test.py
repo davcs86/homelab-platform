@@ -7,6 +7,7 @@ import json
 import subprocess
 import sys
 import threading
+import time
 import unittest
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -44,6 +45,9 @@ class FakePocketBase:
         self.users = users if users is not None else [{"id": OWNER_ID, "email": OWNER_EMAIL}, {"id": OTHER_ID, "email": OTHER_EMAIL}]
         self.links = [dict(x) for x in links]
         self.fail_on = None  # (method, path prefix): answered 500
+        self.settings = {"meta": {"appName": "Beszel"}, "trustedProxy": {"headers": [], "useLeftmostIP": False},
+                         "rateLimits": {"enabled": True, "rules": [{"label": "*:auth", "maxRequests": 10, "duration": 60}]}}
+        self.limited, self.retry_after = 0, "1"  # the next `limited` logins answer 429 with this Retry-After
         fake = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -58,6 +62,9 @@ class FakePocketBase:
                 fake.requests.append((method, url.path, query, copy.deepcopy(body)))
                 if fake.fail_on and method == fake.fail_on[0] and url.path.startswith(fake.fail_on[1]):
                     return self.reply({"message": "boom"}, 500)
+                if (method, url.path) == ("POST", "/api/collections/_superusers/auth-with-password") and fake.limited:
+                    fake.limited -= 1
+                    return self.reply({"message": "Too Many Requests."}, 429, {"Retry-After": fake.retry_after})
                 if (method, url.path) == ("POST", "/api/collections/_superusers/auth-with-password"):
                     ok = body == {"identity": OWNER_EMAIL, "password": SU_PASSWORD}
                     return self.reply({"token": TOKEN, "record": {"email": OWNER_EMAIL}} if ok else {"message": "Failed"}, 200 if ok else 400)
@@ -78,9 +85,12 @@ class FakePocketBase:
             def do_DELETE(self):
                 self.handle_any("DELETE")
 
-            def reply(self, obj, code=200):
+            def reply(self, obj, code=200, headers=None):
                 data = b"" if code == 204 else json.dumps(obj).encode()
                 self.send_response(code)
+                for k, v in (headers or {}).items():
+                    if v is not None:
+                        self.send_header(k, v)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
@@ -96,6 +106,12 @@ class FakePocketBase:
     def route(self, method, path, query, body):
         if path == "/api/collections/users" and method == "GET":
             return 200, self.collection()
+        if path == "/api/settings" and method == "GET":
+            return 200, copy.deepcopy(self.settings)
+        if path == "/api/settings" and method == "PATCH":
+            for k, v in body.items():
+                self.settings[k] = self.settings[k] | v if isinstance(v, dict) else v
+            return 200, copy.deepcopy(self.settings)
         if path == "/api/collections/users" and method == "PATCH":
             o = body.get("oauth2", {})
             providers = o.get("providers", self.oauth2["providers"])
@@ -182,15 +198,15 @@ class Setup(Base):
     def test_sets_provider_once_and_is_idempotent(self):
         fake = self.serve()
         r = self.run_setup(self.stdin(fake))
-        self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "provider: updated; links: created, deleted 0\n", ""))
+        self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "provider: updated; proxy: updated; links: created, deleted 0\n", ""))
         self.assertProvider(fake)
-        patches = [w for w in fake.writes() if w[0] == "PATCH"]
+        patches = [w for w in fake.writes() if w[0] == "PATCH" and w[1] == "/api/collections/users"]
         self.assertEqual(len(patches), 1)
         self.assertEqual(patches[0][1], "/api/collections/users")
         self.assertEqual(set(patches[0][3]), {"oauth2"})
         fake.requests.clear()
         r = self.run_setup(self.stdin(fake))
-        self.assertEqual((r.returncode, r.stdout), (0, "provider: unchanged; links: kept, deleted 0\n"), r.stderr)
+        self.assertEqual((r.returncode, r.stdout), (0, "provider: unchanged; proxy: unchanged; links: kept, deleted 0\n"), r.stderr)
         self.assertEqual(fake.writes(), [])
 
     def test_a_changed_field_or_a_rotated_secret_is_written_again(self):
@@ -202,14 +218,14 @@ class Setup(Base):
                 self.assertEqual(self.run_setup(self.stdin(fake)).returncode, 0)  # settled on PROVIDER first
                 fake.requests.clear()
                 r = self.run_setup(self.stdin(fake, **change))
-                self.assertEqual((r.returncode, r.stdout), (0, "provider: updated; links: kept, deleted 0\n"), r.stderr)
+                self.assertEqual((r.returncode, r.stdout), (0, "provider: updated; proxy: unchanged; links: kept, deleted 0\n"), r.stderr)
                 self.assertEqual([w[0] for w in fake.writes()], ["PATCH"])
                 self.assertEqual(fake.writes()[0][3]["oauth2"]["providers"][0]["clientSecret"], secret)
                 self.assertProvider(fake, secret, **change)
         fake.oauth2["providers"].append({"name": "github", "clientId": "x", "extra": {}})  # someone added one by hand
         fake.requests.clear()
         r = self.run_setup(self.stdin(fake, tokenURL="https://other.example.test/api/oidc/token"))
-        self.assertEqual(r.stdout, "provider: updated; links: kept, deleted 0\n", r.stderr)
+        self.assertEqual(r.stdout, "provider: updated; proxy: unchanged; links: kept, deleted 0\n", r.stderr)
         self.assertEqual([p["name"] for p in fake.oauth2["providers"]], ["oidc"])
 
     def test_userinfo_url_is_required(self):
@@ -242,7 +258,7 @@ class Setup(Base):
             with self.subTest(out=out):
                 fake = self.serve(links=before)
                 r = self.run_setup(self.stdin(fake))
-                self.assertEqual((r.returncode, r.stdout), (0, f"provider: updated; {out}\n"), r.stderr)
+                self.assertEqual((r.returncode, r.stdout), (0, f"provider: updated; proxy: updated; {out}\n"), r.stderr)
                 self.assertEqual([{k: v for k, v in x.items() if k != "id"} for x in fake.links],
                                  [{"collectionRef": USERS_ID, "recordRef": OWNER_ID, "provider": "oidc", "providerId": SUB_A}])
                 deleted = {p.rsplit("/", 1)[1] for m, p, _, _ in fake.requests if m == "DELETE"}
@@ -251,16 +267,65 @@ class Setup(Base):
     def test_missing_sub_links_nothing_and_exits_3(self):
         fake = self.serve(links=[link("old000000000001", OWNER_ID, SUB_B), link("oth000000000001", OTHER_ID, SUB_A)])
         r = self.run_setup(self.stdin(fake, sub=None))
-        self.assertEqual((r.returncode, r.stdout), (3, "provider: updated; links: deleted 2\n"), r.stderr)
+        self.assertEqual((r.returncode, r.stdout), (3, "provider: updated; proxy: updated; links: deleted 2\n"), r.stderr)
         self.assertEqual(fake.links, [])
         self.assertProvider(fake)
         self.assertFalse([w for w in fake.writes() if w[0] == "POST"])
         r = self.run_setup(self.stdin(fake, sub=None))
-        self.assertEqual((r.returncode, r.stdout), (3, "provider: unchanged; links: deleted 0\n"), r.stderr)
+        self.assertEqual((r.returncode, r.stdout), (3, "provider: unchanged; proxy: unchanged; links: deleted 0\n"), r.stderr)
+
+    def test_trusts_the_forwarded_header_once(self):
+        fake = self.serve()
+        self.assertEqual(self.run_setup(self.stdin(fake)).returncode, 0)
+        self.assertEqual(fake.settings["trustedProxy"], {"headers": ["X-Forwarded-For"], "useLeftmostIP": False})
+        self.assertEqual(fake.settings["rateLimits"]["rules"][0]["maxRequests"], 10)  # nothing else is written
+        self.assertEqual([w[3] for w in fake.writes() if w[1] == "/api/settings"],
+                         [{"trustedProxy": {"headers": ["X-Forwarded-For"], "useLeftmostIP": False}}])
+        for drift in ({"headers": ["X-Real-IP"], "useLeftmostIP": False}, {"headers": ["X-Forwarded-For"], "useLeftmostIP": True}):
+            with self.subTest(drift=drift):
+                fake.settings["trustedProxy"] = drift
+                fake.requests.clear()
+                r = self.run_setup(self.stdin(fake))
+                self.assertEqual(r.stdout, "provider: unchanged; proxy: updated; links: kept, deleted 0\n", r.stderr)
+                self.assertEqual([w[1] for w in fake.writes()], ["/api/settings"])
+        fake.requests.clear()
+        r = self.run_setup(self.stdin(fake))
+        self.assertEqual(r.stdout, "provider: unchanged; proxy: unchanged; links: kept, deleted 0\n", r.stderr)
+        self.assertEqual(fake.writes(), [])
+
+    def test_a_rate_limited_login_is_retried_then_given_up(self):
+        # (429s before success, Retry-After, exit, least and most seconds waited); no header waits the 20 s cap.
+        for limited, retry_after, rc, least, most in ((3, "1", 0, 3, 10), (5, "1", 1, 4, 12), (1, None, 0, 19, 30)):
+            with self.subTest(limited=limited, retry_after=retry_after):
+                fake = self.serve()
+                fake.limited, fake.retry_after = limited, retry_after
+                started = time.monotonic()
+                r = self.run_setup(self.stdin(fake))
+                waited = time.monotonic() - started
+                self.assertEqual(r.returncode, rc, r.stderr)
+                logins = [q for m, p, q, _ in fake.requests if p == "/api/collections/_superusers/auth-with-password"]
+                self.assertEqual(len(logins), min(limited + 1, 5))
+                self.assertTrue(least <= waited < most, waited)
+                self.assertEqual(r.stderr.count("rate-limited"), min(limited, 4))
+                if rc:
+                    self.assertIn("superuser login failed (HTTP 429)", r.stderr)
+                    self.assertEqual(fake.writes(), [])
+
+    def test_an_ambiguous_owner_deletes_every_link_and_exits_1(self):
+        for users in ([{"id": OTHER_ID, "email": OTHER_EMAIL}],
+                      [{"id": OWNER_ID, "email": OWNER_EMAIL}, {"id": "dup000000000001", "email": OWNER_EMAIL}]):
+            with self.subTest(owners=len([u for u in users if u["email"] == OWNER_EMAIL])):
+                fake = self.serve(users=users, links=[link("keep00000000001", OWNER_ID, SUB_A), link("oth000000000001", OTHER_ID, SUB_B)])
+                r = self.run_setup(self.stdin(fake))
+                self.assertEqual((r.returncode, r.stdout), (1, ""), r.stderr)
+                self.assertIn("identity links deleted: 2", r.stderr)
+                self.assertEqual(fake.links, [])
+                self.assertFalse([w for w in fake.writes() if w[0] == "POST"])
 
     def test_any_api_error_exits_1(self):
         for fail_on in (("POST", "/api/collections/_superusers"), ("GET", "/api/collections/users"),
-                        ("PATCH", "/api/collections/users"), ("GET", "/api/collections/_externalAuths"),
+                        ("PATCH", "/api/collections/users"), ("GET", "/api/settings"), ("PATCH", "/api/settings"),
+                        ("GET", "/api/collections/_externalAuths"),
                         ("DELETE", "/api/collections/_externalAuths"), ("POST", "/api/collections/_externalAuths")):
             with self.subTest(fail_on=fail_on):
                 fake = self.serve(links=[link("old000000000001", OWNER_ID, SUB_B)])

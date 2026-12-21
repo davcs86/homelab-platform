@@ -6,7 +6,7 @@
              LDAP tenant's read-only account (in lldap_strict_readonly only, email `<name>@<--ldap-domain>`) exists with
              its SOPS password, and such an account no tenant asks for, still holding that email, is deleted.
   reconcile  each sso_people member's `sub` is the same in Authelia's storage and in lldap's `sso-sub`.
-  sub        prints one user's `sso-sub`, alone, for a caller that hides it (the Beszel owner's link).
+  sub        prints an sso_people member's `sso-sub` (the one reconcile keeps), alone, for a caller that hides it.
 
 Usage: sso_sync.py ensure --lldap-url URL --compose FILE --groups G... --bind-user NAME --bind-email EMAIL
          [--ldap-prefix PREFIX --ldap-domain DOMAIN]
@@ -14,7 +14,8 @@ Usage: sso_sync.py ensure --lldap-url URL --compose FILE --groups G... --bind-us
        sso_sync.py reconcile --lldap-url URL --compose FILE   (stdin: {"admin_password": ...})
        sso_sync.py sub --user ID --lldap-url URL              (stdin: {"admin_password": ...})
 The secrets come on stdin as one JSON object, never in argv or the environment.
-Exit 0 done, 2 refused (unsafe state or mismatch; nothing written), 1 error, 3 (sub) the user or its sso-sub is absent.
+Exit 0 done, 2 refused (unsafe state or mismatch; nothing written), 1 error, 3 (sub) the user is absent, not in
+sso_people, or has no sso-sub.
 ensure and reconcile print one JSON object of usernames and counts; deploy logs are public, so never a sub, an email,
 an attribute value or a secret.
 """
@@ -396,11 +397,8 @@ def reconcile(args, admin_password) -> tuple:
 
 
 def user_sub(args, admin_password):
-    """The user's sso-sub, or None when the user or the attribute is absent."""
-    users = Lldap(args.lldap_url, admin_password).state()["users"]
-    u = next((u for u in users if u["id"].lower() == args.user.lower()), None)
-    values = next((a["value"] for a in u["attributes"] if a["name"] == SUB_ATTRIBUTE), None) if u else None
-    return values[0] if values and values[0] else None
+    """The sso_people member's sso-sub, or None (absent user, non-member or no attribute)."""
+    return lldap_subs(Lldap(args.lldap_url, admin_password).state()["users"]).get(args.user.lower())
 
 
 def main(argv=None) -> int:
@@ -426,8 +424,9 @@ def main(argv=None) -> int:
             return 0
         if args.cmd == "sub":
             value = user_sub(args, *read_secrets(sys.stdin, "admin_password"))
-            if value is None:
-                print(f"sso_sync sub: lldap user {args.user} or its {SUB_ATTRIBUTE} is absent", file=sys.stderr)
+            if not value:
+                print(f"sso_sync sub: lldap user {args.user} is absent, not in {PEOPLE_GROUP}, or has no {SUB_ATTRIBUTE}",
+                      file=sys.stderr)
                 return 3
             print(value)
             return 0

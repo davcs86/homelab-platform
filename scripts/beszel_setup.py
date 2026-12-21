@@ -6,14 +6,18 @@ stdin, one JSON object: {"url", "superuser_email", "superuser_password", "provid
 "authURL", "tokenURL", "userInfoURL", "displayName"}, "owner_email", "owner_sub"}; owner_sub may be null.
 - The users collection's oauth2 is enabled with exactly one `oidc` provider (PKCE), PATCHed only when it differs. The
   hub never returns clientSecret, so the provider's `extra` holds its SHA-256: a rotated secret differs too.
+- The settings trust X-Forwarded-For (rightmost entry), so the sign-in rate limit is per client behind Caddy, not one
+  127.0.0.1 bucket for the internet and this script; Caddy (no trusted_proxies) writes that header with one entry.
 - _externalAuths holds exactly {provider: oidc, providerId: owner_sub, recordRef: the owner's users record}; every other
-  record is deleted (all of them when owner_sub is null).
-Prints `provider: unchanged|updated; links: kept|created, deleted N` only: deploy logs are public, so never a sub, an
-email, a token or a secret. Exit 0 done, 3 owner_sub is null (provider still set, every link deleted), 1 error.
+  record is deleted (all of them when owner_sub is null, or when the owner record is not exactly one: then exit 1).
+Prints `provider: unchanged|updated; proxy: unchanged|updated; links: kept|created, deleted N` only: deploy logs are
+public, so never a sub, an email, a token or a secret. Exit 0 done, 3 owner_sub is null (provider still set, every link
+deleted), 1 error. A rate-limited (429) superuser login is tried LOGIN_TRIES times in all.
 """
 import hashlib
 import json
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -21,10 +25,18 @@ import urllib.request
 PROVIDER_FIELDS = ("clientId", "clientSecret", "authURL", "tokenURL", "userInfoURL", "displayName")
 SECRET_MARK = "deploySecretSha256"
 PER_PAGE = 500
+TRUSTED_PROXY = {"headers": ["X-Forwarded-For"], "useLeftmostIP": False}
+LOGIN_TRIES, RETRY_CAP = 5, 20  # 4 waits of at most 20 s outlast the hub's 60 s sign-in window
 
 
 class SetupError(Exception):
     """Exit 1. The message names a step or a key, never a value."""
+
+
+class RateLimited(SetupError):
+    def __init__(self, what, retry_after):
+        super().__init__(f"{what} failed (HTTP 429)")
+        self.retry_after = retry_after
 
 
 def read_input(stream) -> dict:
@@ -83,6 +95,8 @@ class Hub:
             with self.opener.open(req, timeout=30) as r:
                 body = r.read()
         except urllib.error.HTTPError as e:
+            if e.code == 429:
+                raise RateLimited(what, e.headers.get("Retry-After")) from None
             raise SetupError(f"{what} failed (HTTP {e.code})") from None
         except Exception as e:
             raise SetupError(f"{what} failed ({type(e).__name__})") from None
@@ -92,8 +106,20 @@ class Hub:
             raise SetupError(f"{what} returned no JSON") from None
 
     def login(self, email, password):
-        body = self.call("POST", "/api/collections/_superusers/auth-with-password", "superuser login",
-                         {"identity": email, "password": password})
+        for attempt in range(1, LOGIN_TRIES + 1):
+            try:
+                body = self.call("POST", "/api/collections/_superusers/auth-with-password", "superuser login",
+                                 {"identity": email, "password": password})
+                break
+            except RateLimited as x:
+                if attempt == LOGIN_TRIES:
+                    raise
+                try:
+                    wait = min(max(float(x.retry_after), 0.0), RETRY_CAP)
+                except (TypeError, ValueError):
+                    wait = RETRY_CAP
+                print(f"beszel_setup: superuser login rate-limited, retrying in {wait:g} s", file=sys.stderr)
+                time.sleep(wait)
         if not isinstance(body, dict) or not body.get("token"):
             raise SetupError("superuser login returned no token")
         self.token = body["token"]
@@ -119,15 +145,18 @@ def setup(doc: dict) -> tuple:
         provider = {**want, "clientSecret": doc["provider"]["clientSecret"]}
         hub.call("PATCH", "/api/collections/users", "setting the OIDC provider",
                  {"oauth2": {"enabled": True, "providers": [provider]}})
+    settings = hub.call("GET", "/api/settings", "reading the settings")
+    proxy_updated = settings.get("trustedProxy") != TRUSTED_PROXY
+    if proxy_updated:
+        hub.call("PATCH", "/api/settings", "setting the trusted proxy header", {"trustedProxy": TRUSTED_PROXY})
     found = hub.call("GET", "/api/collections/users/records", "finding the owner record",
                      query={"filter": f'email="{doc["owner_email"]}"', "perPage": 2})
     owners = [u for u in found["items"] if u.get("email") == doc["owner_email"]]
-    if len(owners) != 1 or found["totalItems"] != 1:
-        raise SetupError(f"the owner's users record matched {found['totalItems']} records, not one")
-    wanted_link = {"collectionRef": users["id"], "recordRef": owners[0]["id"], "provider": "oidc",
+    owner_ok = len(owners) == 1 and found["totalItems"] == 1
+    wanted_link = {"collectionRef": users["id"], "recordRef": owners[0]["id"] if owner_ok else None, "provider": "oidc",
                    "providerId": doc["owner_sub"]}
     links = hub.all_links()
-    keep = next((x for x in links if doc["owner_sub"] is not None
+    keep = next((x for x in links if owner_ok and doc["owner_sub"] is not None
                  and all(x.get(k) == v for k, v in wanted_link.items())), None)
     deleted = 0
     for x in links:  # first: the unique (collectionRef, recordRef, provider) index refuses a second owner link
@@ -135,13 +164,17 @@ def setup(doc: dict) -> tuple:
             hub.call("DELETE", f"/api/collections/_externalAuths/records/{urllib.parse.quote(x['id'], safe='')}",
                      "deleting an identity link")
             deleted += 1
+    if not owner_ok:
+        raise SetupError(f"the owner's users record matched {found['totalItems']} records, not one "
+                         f"(identity links deleted: {deleted})")
     linked = None
     if doc["owner_sub"] is not None:
         linked = "kept" if keep else "created"
         if not keep:
             hub.call("POST", "/api/collections/_externalAuths/records", "creating the owner's identity link", wanted_link)
     links_out = ", ".join(([linked] if linked else []) + [f"deleted {deleted}"])
-    return f"provider: {'updated' if updated else 'unchanged'}; links: {links_out}", doc["owner_sub"] is None
+    word = {True: "updated", False: "unchanged"}
+    return f"provider: {word[updated]}; proxy: {word[proxy_updated]}; links: {links_out}", doc["owner_sub"] is None
 
 
 def main() -> int:

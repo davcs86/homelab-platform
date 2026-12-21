@@ -521,7 +521,8 @@ class Sub(Base):
         self.assertEqual((fake.mutations, self.docker_calls()), ([], []))
 
     def test_sub_absent_exits_3(self):
-        for users, name in (([user("ops_admin", ["sso_people"])], "ops_admin"), ([user("bob", ["sso_people"], SUB_B)], "ops_admin")):
+        for users, name in (([user("ops_admin", ["sso_people"])], "ops_admin"), ([user("bob", ["sso_people"], SUB_B)], "ops_admin"),
+                            ([user("ops_admin", ["monitor"], SUB_B)], "ops_admin")):  # a sub outside sso_people is not reconciled
             with self.subTest(name=name, users=[u["id"] for u in users]):
                 fake = self.serve(lldap_state(GROUPS, GOOD_ATTR, users))
                 r = self.run_sync("sub", "--user", name)
