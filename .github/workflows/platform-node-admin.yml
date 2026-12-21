@@ -81,6 +81,7 @@ on:
 jobs:
   run:
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     environment: ${{ inputs.environment }}
     defaults:
       run:

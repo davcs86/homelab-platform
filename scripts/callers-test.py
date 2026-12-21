@@ -125,6 +125,14 @@ class Callers(unittest.TestCase):
         """The owner's callers live in the private config repository only, so a second repository never deploys the same host."""
         self.assertEqual(CALLERS, [])
 
+    def test_every_job_that_runs_steps_has_a_timeout(self):
+        """Without one a hung job holds a runner for GitHub's 360 minutes; a job that calls a workflow cannot carry one."""
+        for f in sorted(WF.glob("*.yml")):
+            for name, j in workflow(f.name)["jobs"].items():
+                if "uses" not in j:
+                    with self.subTest(workflow=f.name, job=name):
+                        self.assertIsInstance(j.get("timeout-minutes"), int)
+
     def test_ci_cancels_only_a_pull_requests_previous_run(self):
         self.assertEqual(workflow("ci.yml")["concurrency"], CI_CONCURRENCY)
 

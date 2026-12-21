@@ -19,6 +19,7 @@ concurrency:
 jobs:
   lint:
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     env:
       PLATFORM_INSTANCE_DIR: examples/instance  # the platform's tests run on the example instance
     steps:
@@ -97,6 +98,7 @@ jobs:
 
   policy:
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     env:
       PLATFORM_INSTANCE_DIR: examples/instance  # the platform's tests run on the example instance
     steps:
@@ -110,6 +112,7 @@ jobs:
 
   tools:
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     env:
       PLATFORM_INSTANCE_DIR: examples/instance  # the platform's tests run on the example instance
     steps:
@@ -125,6 +128,7 @@ jobs:
 
   secrets:
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     env:
       PLATFORM_INSTANCE_DIR: examples/instance  # the platform's tests run on the example instance
     steps:
@@ -147,6 +151,7 @@ jobs:
 
   caddy:
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     env:
       PLATFORM_INSTANCE_DIR: examples/instance  # the platform's tests run on the example instance
     steps:
@@ -180,6 +185,7 @@ jobs:
 
   sso:
     runs-on: ubuntu-24.04
+    timeout-minutes: 45
     env:
       PLATFORM_INSTANCE_DIR: examples/instance  # the platform's tests run on the example instance
     steps:
@@ -210,6 +216,7 @@ jobs:
     if: always()
     needs: [lint, policy, tools, secrets, caddy, sso]
     runs-on: ubuntu-24.04
+    timeout-minutes: 5
     steps:
       - name: Evaluate upstream results
         run: |

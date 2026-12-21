@@ -21,6 +21,7 @@ jobs:
   # No environment gate, so the daily schedule runs unattended: its only secret is a firewall:read-scoped token.
   external:
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: platform
@@ -102,6 +103,7 @@ jobs:
 
   tailnet:
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     environment: ${{ inputs.environment }}
     needs: external
     # Independent of the external checks; still run so their failures don't hide tailnet results.
