@@ -133,6 +133,15 @@ class Callers(unittest.TestCase):
                     with self.subTest(workflow=f.name, job=name):
                         self.assertIsInstance(j.get("timeout-minutes"), int)
 
+    def test_no_checkout_leaves_the_token_in_the_clone(self):
+        """A push here goes through scripts/push-rebase.sh with its own token; no later step may find one in .git/config."""
+        for f in sorted(WF.glob("*.yml")):
+            for name, j in workflow(f.name)["jobs"].items():
+                for i, step in enumerate(j.get("steps", [])):
+                    if str(step.get("uses", "")).startswith("actions/checkout@"):
+                        with self.subTest(workflow=f.name, job=name, step=i):
+                            self.assertIs(step.get("with", {}).get("persist-credentials"), False)
+
     def test_ci_cancels_only_a_pull_requests_previous_run(self):
         self.assertEqual(workflow("ci.yml")["concurrency"], CI_CONCURRENCY)
 
