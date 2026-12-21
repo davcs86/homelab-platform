@@ -187,6 +187,10 @@ jobs:
         env:
           SSO_STACK_TEST_REQUIRE_DOCKER: "1"
         run: python3 scripts/sso-stack-test.py
+      - name: Pinned Beszel hub - only the linked OIDC subject signs in, before and after a restart; the pinned agent fingerprint
+        env:
+          BESZEL_OIDC_TEST_REQUIRE_DOCKER: "1"
+        run: python3 scripts/beszel-oidc-test.py
       - name: Tenant role - compose template, a broken tenant among healthy ones, restart on a secret change, pinned images; the core starts healthy
         env:
           TENANT_STACK_TEST_REQUIRE_DOCKER: "1"
