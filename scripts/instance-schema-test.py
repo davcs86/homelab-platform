@@ -76,6 +76,39 @@ class InstanceSchema(unittest.TestCase):
         self.assertIn("edge_monitors.0.site", out)
         self.assertNotIn("CANARY", out)
 
+    def test_beszel_systems_valid(self):
+        self.assertEqual(self.check()[0], 0, self.check()[1])
+        doc = yaml.safe_load(self.main.read_text())
+        self.assertEqual({"push", "pull"}, {s["mode"] for s in doc["beszel_systems"]})
+        self.assertIn("edge-01", [s["name"] for s in doc["beszel_systems"]])
+
+    def test_beszel_duplicate_name_refused(self):
+        self.edit(lambda d: d["beszel_systems"].append({"name": d["beszel_systems"][0]["name"], "mode": "pull"}))
+        rc, out = self.check()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("beszel_systems: duplicate name", out)
+
+    def test_beszel_mode_must_be_push_or_pull(self):
+        self.edit(lambda d: d["beszel_systems"][0].update(mode="CANARY"))
+        rc, out = self.check()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("beszel_systems.0.mode", out)
+        self.assertNotIn("CANARY", out)
+
+    def test_beszel_pull_system_has_no_site(self):
+        self.edit(lambda d: next(s for s in d["beszel_systems"] if s["mode"] == "pull").update(site="pve-1"))
+        rc, out = self.check()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("beszel_systems.", out)
+        self.assertIn("pull system", out)
+
+    def test_beszel_hub_public_key_is_ssh_ed25519(self):
+        self.edit(lambda d: d.update(beszel_hub_public_key="ssh-rsa AAAACANARY"))
+        rc, out = self.check()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("beszel_hub_public_key", out)
+        self.assertNotIn("CANARY", out)
+
 
 class NodeRules(unittest.TestCase):
     def setUp(self):
