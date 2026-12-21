@@ -83,6 +83,20 @@ class Env(unittest.TestCase):
             self.assertIn(setting, unit.splitlines())
         self.assertNotRegex(unit, r"update")
 
+    def test_unit_keeps_retrying_until_the_listen_address_exists(self):
+        # A pull agent exits while tailscaled has not assigned its LISTEN address yet: retry slowly, never give up.
+        for mode in ("push", "pull"):
+            sections, current = {}, None
+            for ln in render("beszel-agent.service.j2", mode).splitlines():
+                if ln.startswith("["):
+                    current = sections.setdefault(ln, set())
+                elif ln and not ln.startswith("#") and current is not None:
+                    current.add(ln)
+            self.assertIn("StartLimitIntervalSec=0", sections["[Unit]"])
+            self.assertIn("Restart=on-failure", sections["[Service]"])
+            self.assertIn("RestartSec=5", sections["[Service]"])
+            self.assertFalse([s for s in sections["[Service]"] if s.startswith("StartLimit")])
+
 
 if __name__ == "__main__":
     unittest.main()
