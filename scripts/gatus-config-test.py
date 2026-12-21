@@ -210,6 +210,17 @@ class Gatus(unittest.TestCase):
         self.assertEqual(e["client"]["dns-resolver"], "udp://100.100.100.100:53")
         self.assertEqual(e["alerts"], [{"type": "ntfy"}])
 
+    def test_the_monitor_names_are_probed(self):
+        pub, priv = ENDPOINTS["monitor-public"], ENDPOINTS["monitor-private"]
+        self.assertEqual((pub["group"], pub["url"], pub["client"]["dns-resolver"]), ("public", f"https://{V['monitor_public_hostname']}/", "tcp://1.1.1.1:53"))
+        self.assertEqual(pub["conditions"], ["[STATUS] == 200", "[CERTIFICATE_EXPIRATION] > 336h"])
+        # A GET without an upgrade reaches the hub's WebSocket handler, which answers 400 (measured on the pinned image).
+        self.assertEqual((priv["group"], priv["url"], priv["client"]["dns-resolver"]),
+                         ("edge", f"https://{V['monitor_private_hostname']}/api/beszel/agent-connect", "udp://100.100.100.100:53"))
+        self.assertEqual(priv["conditions"], ["[STATUS] == 400", "[CERTIFICATE_EXPIRATION] > 336h"])
+        for e in (pub, priv):
+            self.assertEqual(e["alerts"], [{"type": "ntfy"}])
+
     def test_no_probe_targets_healthz_reminders(self):
         # /healthz/reminders does not exist until the reminder worker ships.
         self.assertEqual([n for n, e in ENDPOINTS.items() if "/healthz/reminders" in e["url"]], [])

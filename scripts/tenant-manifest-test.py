@@ -40,6 +40,7 @@ PLATFORM = {
     # What else the model compares tenants with (tenant_model.CORE_INPUT_VARS), in the inventory's shape.
     "headscale_hostname": "hs.example.com", "status_private_hostname": "status.private.example.com",
     "ntfy_private_hostname": "ntfy.private.example.com", "lldap_ui_private_hostname": "lldap.private.example.com",
+    "monitor_public_hostname": "monitor.public.example.com", "monitor_private_hostname": "monitor.private.example.com",
     "edge_sites": [{"name": "portal", "kind": "app", "hostname": "app.public.example.com", "zone": "public"}],
     "edge_monitors": [{"name": "proxmox-host", "group": "machines", "url": "tcp://pve.example.test:8006", "interval": "1m",
                        "client": "tailnet", "conditions": ["[CONNECTED] == true"]}],
@@ -806,7 +807,8 @@ class CoreNames(unittest.TestCase):
     def test_a_route_takes_no_core_hostname(self):
         for zone, label, source in (("public", "auth", "authelia_public_hostname"), ("public", "app", "edge site portal"),
                                     ("private", "status", "status_private_hostname"), ("private", "ntfy", "ntfy_private_hostname"),
-                                    ("private", "lldap", "lldap_ui_private_hostname")):
+                                    ("private", "lldap", "lldap_ui_private_hostname"),
+                                    ("public", "monitor", "monitor_public_hostname"), ("private", "monitor", "monitor_private_hostname")):
             with self.subTest(label):
                 self.refused(rf"^ok: hostname {label}\.{zone}\.example\.com is already used by the core \({source}\)$", None,
                              lambda v, z=zone, x=label: v["edge_tenants"][0]["routes"]["ui"].update(zone=z, label=x))

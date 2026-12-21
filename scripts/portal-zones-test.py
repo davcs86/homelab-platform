@@ -102,6 +102,7 @@ class PortalZones(unittest.TestCase):
         names = re.search(r"_names: >-\n(.*?)\n    _records", (ROOT / "roles/tailscale/tasks/main.yml").read_text(), re.S).group(1)
         self.assertNotIn("edge_sites", names)
         self.assertNotIn("authelia_public_hostname", names)
+        self.assertNotIn("monitor_public_hostname", names)
 
     def test_existing_names_are_unchanged(self):
         d = V["domain"]
@@ -135,6 +136,7 @@ class PortalZones(unittest.TestCase):
         self.assertIn("lldap_ui_private_hostname", names)
         self.assertIn("status_private_hostname", names)
         self.assertIn("ntfy_private_hostname", names)
+        self.assertIn("monitor_private_hostname", names)
         self.assertIn("edge_tenant_model.private_names", names)
         self.assertEqual(sorted(V["edge_tenant_model"]["private_names"]), [f"files.{V['private_zone']}", f"hooks.{V['private_zone']}"])
         self.assertNotIn(f"ok.{V['public_zone']}", V["edge_tenant_model"]["private_names"])  # *.public: no record
@@ -194,7 +196,7 @@ class TenantRoutes(unittest.TestCase):
             self.assertFalse([ln for ln in lines if "trusted_proxies" in ln or "X-Forwarded" in ln])
         sites = sum(1 for s in V["edge_sites"] if s.get("zone") == "public")
         tenants = sum(1 for r in V["edge_tenant_model"]["routes"] if r["zone"] == "public")
-        self.assertEqual(sum(1 for ln in self.public if " host " in ln), sites + tenants + 1)  # + the portal
+        self.assertEqual(sum(1 for ln in self.public if " host " in ln), sites + tenants + 2)  # + the portal and the monitor
 
     def test_an_mcp_metadata_path_is_derived_from_its_route_path(self):  # RFC 9728
         route = next(r for r in V["edge_tenant_model"]["routes"] if r["tenant"] == "ok-mcp" and r["name"] == "mcp")

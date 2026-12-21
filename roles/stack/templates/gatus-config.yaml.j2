@@ -84,6 +84,27 @@ endpoints:
       - "[CERTIFICATE_EXPIRATION] > 336h"
     alerts: [{type: ntfy}]
 
+  - name: monitor-public
+    group: public
+    url: https://{{ monitor_public_hostname }}/
+    interval: 2m
+    <<: *public
+    conditions:
+      - "[STATUS] == 200"
+      - "[CERTIFICATE_EXPIRATION] > 336h"
+    alerts: [{type: ntfy}]
+
+  # Without an upgrade the hub's WebSocket handler answers 400, so 400 proves routing and the hub.
+  - name: monitor-private
+    group: edge
+    url: https://{{ monitor_private_hostname }}/api/beszel/agent-connect
+    interval: 1m
+    <<: *tailnet
+    conditions:
+      - "[STATUS] == 400"
+      - "[CERTIFICATE_EXPIRATION] > 336h"
+    alerts: [{type: ntfy}]
+
   - name: public-default-404
     group: public
     url: https://unknown.{{ public_zone }}/

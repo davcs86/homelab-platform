@@ -104,7 +104,8 @@ class Extraction(unittest.TestCase):
                     "ratelimit: {login: {events: 5, window: 1m}, login_hourly: {events: 30, window: 1h}, mcp: {events: 120, window: 1m}}\n"
                     "authelia_public_hostname: auth.public.example.com\nheadscale_hostname: hs.example.com\n"
                     "status_private_hostname: status.private.example.com\nntfy_private_hostname: ntfy.private.example.com\n"
-                    "lldap_ui_private_hostname: lldap.private.example.com\nedge_sites: []\nedge_monitors: []\nauthelia_oidc_clients: []\nsso_groups: []\n"
+                    "lldap_ui_private_hostname: lldap.private.example.com\n"
+                    "monitor_public_hostname: monitor.public.example.com\nmonitor_private_hostname: monitor.private.example.com\nedge_sites: []\nedge_monitors: []\nauthelia_oidc_clients: []\nsso_groups: []\n"
                     "lldap_base_dn: dc=example,dc=test\nauthelia_ldap_bind_user: authelia\n")
         d = tree({f"{VARS}/platform.yml": platform,
                   f"{VARS}/tenant-versions.yml": instance.tenant_versions(example).read_text(),
