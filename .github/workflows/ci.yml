@@ -52,6 +52,8 @@ jobs:
         run: python3 scripts/bump-platform-test.py
       - name: release-guard - which commit a release may tag, and every refusal (fake gh)
         run: python3 scripts/release-guard-test.py
+      - name: Each requirements.txt pin agrees with its row in docs/versions.md
+        run: python3 scripts/requirements-rows-test.py
       - name: Every secret key the roles read exists in the example's SOPS files
         run: python3 scripts/secrets-keys-test.py
       - name: Beszel agent role - unit sandboxing, push and pull env, no secret in either (rendered with the example's values)
