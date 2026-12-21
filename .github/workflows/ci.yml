@@ -10,9 +10,11 @@ on:
 permissions:
   contents: read
 
+# A pull request's new commit cancels its previous run. A push or a dispatch groups by its commit, so another
+# commit's run never cancels it.
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   lint:
