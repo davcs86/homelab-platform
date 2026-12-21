@@ -9,6 +9,11 @@ import jinja2
 import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "scripts"))
+from child_env import isolate  # noqa: E402
+
+isolate()  # in-process production code starts its children under the allow-list
+
 ROLE = ROOT / "roles/beszel_agent"
 ENV = {
     "push": {"beszel_agent_mode": "push", "monitor_private_hostname": "monitor.example.test"},

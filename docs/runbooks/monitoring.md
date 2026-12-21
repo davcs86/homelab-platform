@@ -23,8 +23,10 @@ deploy again`. Sign in somewhere, run **deploy** (`tailnet`), then open `https:/
 ## Add a system
 
 1. Instance inventory: a `beszel_systems` entry `{name, mode: push|pull}`. Push: a `site` if its secrets live in a node
-   file. Pull: `hub_address_var`, the variable that holds the machine's tailnet IPv4 for its agent to listen on (the home
-   playbook reads it). The name is the machine's inventory name; for a pull system it is also its headscale `given_name`.
+   file. Pull: the edge's policy grant to the machine on `tcp:45876` (step 3) and the machine's tailnet IPv4,
+   which its playbook passes to the role as `beszel_agent_listen_address`; a push system's `/etc/hosts` line comes from
+   `beszel_agent_hub_address`, passed by its playbook. The name is the machine's inventory name; for a pull system it is also its
+   headscale `given_name`.
 2. **init-secrets** with `fill_missing`: adds `beszel_token_<name>` and `beszel_fingerprint_<name>` (push) to the file that
    owns them: the platform file for an edge host, `nodes/<site>/heartbeat.sops.yaml` for a system with a `site`,
    `home.sops.yaml` otherwise. Pull systems hold neither.

@@ -16,7 +16,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "scripts/beszel_setup.py"
 sys.path.insert(0, str(ROOT / "scripts"))
-from child_env import child_env  # noqa: E402
+from child_env import child_env, isolate  # noqa: E402
+
+isolate()  # in-process production code starts its children under the allow-list
 
 USERS_ID = "_pb_users_auth_"
 OWNER_EMAIL, OTHER_EMAIL = "ops_admin@monitor.invalid", "guest@monitor.invalid"

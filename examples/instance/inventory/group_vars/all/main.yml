@@ -75,7 +75,7 @@ beszel_systems:
   - {name: edge-01, mode: push}
   - {name: pve-1, mode: push, site: pve-1}
   - {name: db-1, mode: push}
-  - {name: llm-1, mode: pull, hub_address_var: llm_tailnet_address}
+  - {name: llm-1, mode: pull}
 
 edge_sites: []
 edge_monitors: []

@@ -157,10 +157,6 @@
           "site": {
             "type": "string",
             "pattern": "^[a-z0-9][a-z0-9-]*$"
-          },
-          "hub_address_var": {
-            "type": "string",
-            "pattern": "^[a-z][a-z0-9_]*$"
           }
         },
         "if": {
