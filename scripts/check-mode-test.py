@@ -54,6 +54,7 @@ READ_ONLY = {
     (R("stack"), "Authelia configuration, on disk and as applied"): "cat and sha256sum",
     (R("stack"), "LDAPS certificate, on disk and as applied"): "cat and sha256sum",
     (R("stack"), "Public half of the Beszel hub key"): "on the controller: ssh-keygen -y prints the public key",
+    (R("stack"), "Headscale nodes, for the Beszel pull systems"): "headscale nodes list",
     (R("stack"), "Beszel key and systems, on disk and as applied"): "cat and sha256sum",
     (R("stack"), "Does the running Caddy read the Caddyfile on disk?"): "sha256sum inside and outside the container",
     (R("stack"), "Headscale users"): "headscale users list",

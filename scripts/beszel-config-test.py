@@ -131,7 +131,7 @@ class Config(unittest.TestCase):
         expr = task("Did headscale list its nodes for Beszel")["ansible.builtin.set_fact"]["_beszel_nodes_read"]
         env = jinja2.Environment()
         env.tests["match"] = lambda value, pattern: re.match(pattern, value) is not None  # Ansible's `match` test
-        read = lambda rc, out: env.from_string(expr).render(_hs_nodes_caddy={"rc": rc, "stdout": out}) == "True"  # noqa: E731
+        read = lambda rc, out: env.from_string(expr).render(_hs_nodes_beszel={"rc": rc, "stdout": out}) == "True"  # noqa: E731
         nodes = '[\n  {"given_name": "llm-1", "ip_addresses": ["100.64.0.7"]}\n]'
         self.assertEqual([read(0, nodes), read(0, "[]"), read(1, nodes), read(0, ""), read(0, "Error: dial unix"), read(1, "")],
                          [True, True, False, False, False, False])
@@ -140,6 +140,26 @@ class Config(unittest.TestCase):
         for name in ("Tailnet addresses of the Beszel pull systems", "Say why Beszel cannot watch a pull system yet"):
             self.assertEqual(task(name)["when"], "_beszel_nodes_read")
         self.assertEqual(task("Say why the Beszel systems are left as they are")["when"], "not _beszel_nodes_read and _beszel_pull | length > 0")
+
+    NODES = "Headscale nodes, for the Beszel pull systems"
+
+    def test_the_systems_are_written_once_headscale_is_up(self):
+        """A first or rebuilt edge has no headscale before the stack starts: query it, and write config.yml, after."""
+        names = [t.get("name") for t in TASKS]
+        order = ["Start the stack", "Flush handlers so config changes apply before verification", self.NODES,
+                 "Did headscale list its nodes for Beszel", "Say why the Beszel systems are left as they are",
+                 "No Beszel pull system resolved yet", "Tailnet addresses of the Beszel pull systems",
+                 "Say why Beszel cannot watch a pull system yet", "Say why Beszel cannot watch a push system yet",
+                 "Beszel systems", "Beszel key and systems, on disk and as applied", "Restart Beszel on a key or systems change"]
+        self.assertEqual([n for n in names if n in order], order)
+        self.assertLess(names.index("Create the Beszel container and its volume"), names.index("Beszel hub key"))
+        self.assertLess(names.index("Beszel hub key"), names.index("Start the stack"))
+        q = task(self.NODES)
+        self.assertEqual(q["ansible.builtin.command"],
+                         "docker compose -f {{ edge_root }}/compose.yml exec -T headscale headscale nodes list -o json")
+        self.assertEqual((q["register"], q["changed_when"], q["failed_when"], q["check_mode"]), ("_hs_nodes_beszel", False, False, False))
+        self.assertIn("_hs_nodes_beszel.stdout", task("Tailnet addresses of the Beszel pull systems")["vars"]["_ipv4"])
+        self.assertNotIn("_hs_nodes_caddy", (ROOT / "roles/stack/tasks/main.yml").read_text().split(self.NODES)[1])
 
     def test_users_is_owner_invalid_email(self):
         self.assertEqual({tuple(s["users"]) for s in systems()}, {(OWNER_EMAIL,)})

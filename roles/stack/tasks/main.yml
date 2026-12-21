@@ -357,51 +357,6 @@
       the edge has no staging-VM deny rule until it joins and deploy runs again
   when: staging_tailnet_host is defined and staging_vm_ips | length == 0
 
-# An unread node list is not a missing peer: config.yml is then left as it is, or the hub would delete their history.
-- name: Did headscale list its nodes for Beszel
-  ansible.builtin.set_fact:
-    _beszel_nodes_read: "{{ _hs_nodes_caddy.rc == 0 and _hs_nodes_caddy.stdout | trim is match('(?s)^\\[.*\\]$') }}"
-
-- name: Say why the Beszel systems are left as they are
-  ansible.builtin.debug:
-    msg: >-
-      headscale did not list its nodes (not up yet, or the query failed): the hub keeps its current systems
-      until deploy runs again with headscale up
-  when: not _beszel_nodes_read and _beszel_pull | length > 0
-  vars:
-    _beszel_pull: "{{ beszel_systems | selectattr('mode', 'equalto', 'pull') | list }}"
-
-- name: No Beszel pull system resolved yet
-  ansible.builtin.set_fact:
-    beszel_pull_addresses: {}
-
-# A pull system's name is its headscale given_name.
-- name: Tailnet addresses of the Beszel pull systems
-  ansible.builtin.set_fact:
-    beszel_pull_addresses: "{{ beszel_pull_addresses | combine({item: _ipv4[0]} if _ipv4 else {}) }}"
-  vars:
-    _ipv4: >-
-      {{ (_hs_nodes_caddy.stdout | from_json | selectattr('given_name', 'equalto', item) | map(attribute='ip_addresses')
-          | first | default([])) | select('match', '^[0-9]+([.][0-9]+){3}$') | list }}
-  loop: "{{ beszel_systems | selectattr('mode', 'equalto', 'pull') | map(attribute='name') | list }}"
-  when: _beszel_nodes_read
-
-- name: Say why Beszel cannot watch a pull system yet
-  ansible.builtin.debug:
-    msg: >-
-      {{ item }} is not a registered tailnet node: the hub leaves it out of its systems until it joins and deploy runs again
-  loop: "{{ beszel_systems | selectattr('mode', 'equalto', 'pull') | map(attribute='name') | reject('in', beszel_pull_addresses) | list }}"
-  when: _beszel_nodes_read
-
-# Prints a system's name only. A site's token is in nodes/<site>/heartbeat.sops.yaml, loaded only when the instance holds it.
-- name: Say why Beszel cannot watch a push system yet
-  ansible.builtin.debug:
-    msg: >-
-      {{ item }}: no SOPS file this deploy loaded holds its token: the hub leaves it out of its systems
-      until init-secrets (fill-missing) adds it and deploy runs again
-  loop: "{{ beszel_systems | selectattr('mode', 'equalto', 'push') | map(attribute='name') | list }}"
-  when: ('beszel_token_' ~ item | replace('-', '_')) not in edge_secrets
-
 - name: Caddyfile
   ansible.builtin.template:
     src: Caddyfile.j2
@@ -507,16 +462,6 @@
     group: "10001"
     mode: "0600"
   no_log: true
-
-- name: Beszel systems
-  ansible.builtin.template:
-    src: beszel-config.yml.j2
-    dest: /var/lib/docker/volumes/edge_beszel-data/_data/config.yml
-    owner: "10001"
-    group: "10001"
-    mode: "0600"
-  no_log: true
-  when: _beszel_nodes_read or beszel_systems | selectattr('mode', 'equalto', 'pull') | list | length == 0
 
 - name: PyYAML for the SSO sync (pinned)
   ansible.builtin.apt:
@@ -705,6 +650,70 @@
         dest: "{{ edge_root }}/lldap/ldaps.applied.sha256"
         content: "{{ _ldaps_hash.stdout_lines[0] }}\n"
         mode: "0644"
+
+# ---------- Beszel systems ----------
+# After the stack starts: a first or rebuilt edge has no headscale before, and its systems would wait for a second deploy.
+- name: Headscale nodes, for the Beszel pull systems
+  ansible.builtin.command: "docker compose -f {{ edge_root }}/compose.yml exec -T headscale headscale nodes list -o json"
+  register: _hs_nodes_beszel
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+# An unread node list is not a missing peer: config.yml is then left as it is, or the hub would delete their history.
+- name: Did headscale list its nodes for Beszel
+  ansible.builtin.set_fact:
+    _beszel_nodes_read: "{{ _hs_nodes_beszel.rc == 0 and _hs_nodes_beszel.stdout | trim is match('(?s)^\\[.*\\]$') }}"
+
+- name: Say why the Beszel systems are left as they are
+  ansible.builtin.debug:
+    msg: >-
+      headscale did not list its nodes (not healthy, or the query failed): the hub keeps its current systems
+      until deploy runs again with headscale up
+  when: not _beszel_nodes_read and _beszel_pull | length > 0
+  vars:
+    _beszel_pull: "{{ beszel_systems | selectattr('mode', 'equalto', 'pull') | list }}"
+
+- name: No Beszel pull system resolved yet
+  ansible.builtin.set_fact:
+    beszel_pull_addresses: {}
+
+# A pull system's name is its headscale given_name.
+- name: Tailnet addresses of the Beszel pull systems
+  ansible.builtin.set_fact:
+    beszel_pull_addresses: "{{ beszel_pull_addresses | combine({item: _ipv4[0]} if _ipv4 else {}) }}"
+  vars:
+    _ipv4: >-
+      {{ (_hs_nodes_beszel.stdout | from_json | selectattr('given_name', 'equalto', item) | map(attribute='ip_addresses')
+          | first | default([])) | select('match', '^[0-9]+([.][0-9]+){3}$') | list }}
+  loop: "{{ beszel_systems | selectattr('mode', 'equalto', 'pull') | map(attribute='name') | list }}"
+  when: _beszel_nodes_read
+
+- name: Say why Beszel cannot watch a pull system yet
+  ansible.builtin.debug:
+    msg: >-
+      {{ item }} is not a registered tailnet node: the hub leaves it out of its systems until it joins and deploy runs again
+  loop: "{{ beszel_systems | selectattr('mode', 'equalto', 'pull') | map(attribute='name') | reject('in', beszel_pull_addresses) | list }}"
+  when: _beszel_nodes_read
+
+# Prints a system's name only. A site's token is in nodes/<site>/heartbeat.sops.yaml, loaded only when the instance holds it.
+- name: Say why Beszel cannot watch a push system yet
+  ansible.builtin.debug:
+    msg: >-
+      {{ item }}: no SOPS file this deploy loaded holds its token: the hub leaves it out of its systems
+      until init-secrets (fill-missing) adds it and deploy runs again
+  loop: "{{ beszel_systems | selectattr('mode', 'equalto', 'push') | map(attribute='name') | list }}"
+  when: ('beszel_token_' ~ item | replace('-', '_')) not in edge_secrets
+
+- name: Beszel systems
+  ansible.builtin.template:
+    src: beszel-config.yml.j2
+    dest: /var/lib/docker/volumes/edge_beszel-data/_data/config.yml
+    owner: "10001"
+    group: "10001"
+    mode: "0600"
+  no_log: true
+  when: _beszel_nodes_read or beszel_systems | selectattr('mode', 'equalto', 'pull') | list | length == 0
 
 # The hub reads both files at start only: the same hash-compare restart as Authelia's configuration, never a handler.
 - name: Beszel key and systems, on disk and as applied
