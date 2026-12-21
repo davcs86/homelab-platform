@@ -305,6 +305,11 @@ expect "monitor public API reaches the hub"    "200 beszel GET /api/collections/
 expect "monitor public agent endpoint is 404"  "404"                              "$(req "$mon_pub_host" "$b/api/beszel/agent-connect")"
 expect "monitor public strips the portal session cookie" "200 beszel cookie=[a=1]" \
   "$(ck "$mon_pub_host" -H 'X-Echo-Headers: 1' -H 'Cookie: authelia_session=secret; a=1' "$b/")"
+expect "monitor public superuser id login is 404" "404"                         "$(req "$mon_pub_host" -X POST -d '{}' "$b/api/collections/pbc_3142635823/auth-with-password")"
+expect "monitor public superuser id auth-methods is 404" "404"                   "$(req "$mon_pub_host" "$b/api/collections/pbc_3142635823/auth-methods")"
+expect "monitor public superuser id, mixed case, is 404" "404"                   "$(req "$mon_pub_host" -X POST -d '{}' "$b/api/collections/PBC_3142635823/Auth-With-Password")"
+expect "monitor public superuser id bare is 404" "404"                           "$(req "$mon_pub_host" "$b/api/collections/pbc_3142635823")"
+expect "monitor public create-user is 404"     "404"                              "$(req "$mon_pub_host" -X POST -d '{}' "$b/api/beszel/create-user")"
 expect "monitor public admin UI /_/ is 404"    "404"                              "$(req "$mon_pub_host" "$b/_/")"
 expect "monitor public admin UI /_/x is 404"   "404"                              "$(req "$mon_pub_host" "$b/_/x")"
 expect "monitor public superuser auth is 404"  "404"                              "$(req "$mon_pub_host" -X POST -d '{}' "$b/api/collections/_superusers/auth-with-password")"

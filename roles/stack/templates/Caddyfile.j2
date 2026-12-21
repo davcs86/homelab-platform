@@ -422,7 +422,8 @@
 				ipv6_prefix 64
 			}
 		}
-		@monitor_hidden path /api/beszel/agent-connect /_ /_/* /api/collections/_superusers/*
+		# PocketBase resolves a collection by name or id; the superusers id is fixed in its system migrations.
+		@monitor_hidden path /api/beszel/agent-connect /api/beszel/create-user /_ /_/* /api/collections/_superusers/* /api/collections/pbc_3142635823 /api/collections/pbc_3142635823/*
 		handle @monitor_hidden {
 			respond "Not Found" 404
 		}
