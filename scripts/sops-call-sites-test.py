@@ -204,6 +204,31 @@ class ExampleSecrets(unittest.TestCase):
         for value in (*before.values(), *after.values(), "ok_internal_api_token"):
             self.assertNotIn(str(value), r.stdout + r.stderr)
 
+    def home(self, source, database):
+        """--home on a copy of source at the platform's examples/instance-home; database adds a `database` host to its inventory."""
+        home = self.root / "examples/instance-home"
+        shutil.copytree(source, home)
+        if database:
+            hosts = instance.inventory_file(home)
+            doc = yaml.safe_load(hosts.read_text())
+            doc["all"]["children"].setdefault("database", {"hosts": {"db": None}})
+            hosts.write_text(yaml.safe_dump(doc, sort_keys=False))
+        self.secrets = instance.secrets_dir(home)
+        before = self.flat()
+        r = self.run_it("--home")
+        self.assertEqual(r.returncode, 0, r.stderr[-2000:])
+        return before, self.flat()
+
+    def test_home_holds_the_database_hosts_keys_whose_role_is_not_the_platforms(self):
+        before, after = self.home(tenant_test_vars.EXAMPLE, database=True)
+        self.assertEqual({k: after[k] for k in before}, before)
+        self.assertEqual(set(after) - set(before), {"db_role_admin_password", "db_role_superadmin_password", *init_secrets.DB_TLS_KEYS})
+
+    @unittest.skipUnless(tenant_test_vars._external_example(), "needs PLATFORM_EXTERNAL_EXAMPLE: a home example")
+    def test_home_on_the_home_example_drops_no_key_it_holds(self):
+        before, after = self.home(tenant_test_vars._external_example(), database=False)
+        self.assertEqual({k: after.get(k) for k in before}, before)
+
 
 @unittest.skipUnless(REQUIRE or READY, "sops, ssh-keygen and ansible-playbook are required")
 class CheckInstanceSecrets(unittest.TestCase):

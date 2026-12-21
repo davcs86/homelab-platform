@@ -5,11 +5,11 @@
 
 --home writes examples/instance-home (the home peers and switches on) with the same test key; the key file exists once.
 
-The edge file holds exactly the keys the example needs (what the roles and its tenant model read), generated with
-scripts/init_secrets.py's own generators so each has the shape a deploy reads. A value already in the file is kept unless
-named with --rotate; keys no longer needed are dropped. Prints each file's outcome (unchanged or rewritten), never a key
-name or value: `git diff` of a SOPS file shows which key names changed (they are plaintext). Runs under
-scripts/child_env.py's allow-list: sops sees the test key and no other."""
+The edge file holds exactly the keys the example needs (what the roles and its tenant model read; with a database host,
+the DB host's too), generated with scripts/init_secrets.py's own generators so each has the shape a deploy reads. A
+value already in the file is kept unless named with --rotate; keys no longer needed are dropped. Prints each file's
+outcome (unchanged or rewritten), never a key name or value: `git diff` of a SOPS file shows which key names changed
+(they are plaintext). Runs under scripts/child_env.py's allow-list: sops sees the test key and no other."""
 import secrets
 import shutil
 import subprocess
@@ -48,6 +48,8 @@ OPERATOR = {
                                                             stdin=b"fake-admin-console-password").decode().strip(),
     "ntfy_admin_password_bcrypt": lambda: init_secrets.bcrypt_hash("fake-ntfy-admin-password"),
 }
+# The DB host's role is the home repository's, so used_keys never sees its reads: held while the inventory has a database host.
+DB_HOST_KEYS = {"db_role_admin_password", "db_role_superadmin_password", *init_secrets.DB_TLS_KEYS}
 AUTHKEYS = {
     "ci-authkey.sops.yaml": {"tailscale_ci_authkey": "fake-ci-authkey-" + "0" * 32, "expires_at": "2099-01-01T00:00:00Z"},
     "deploy-authkey.sops.yaml": {"tailscale_deploy_authkey": "fake-deploy-authkey-" + "0" * 32, "expires_at": "2099-01-01T00:00:00Z"},
@@ -113,6 +115,8 @@ def wanted_keys(model: dict) -> set[str]:
         keys = (keys - {base}) | set(init_secrets.tenant_tls_keys(base))
     keys |= {k[:-len("_pbkdf2")] for k in keys if k.endswith("_pbkdf2")}
     keys |= {k for ks in init_secrets.BESZEL.values() for k in ks}  # each push system's pair, as init-secrets writes it
+    if ((((init_secrets.HOSTS or {}).get("all") or {}).get("children") or {}).get("database") or {}).get("hosts"):
+        keys |= DB_HOST_KEYS
     return keys.union(*sets(keys))  # a set is kept whole, its CA key included
 
 
