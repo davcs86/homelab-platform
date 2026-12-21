@@ -24,6 +24,8 @@ tenant_test_vars.require_example()
 ACTIONS = ROOT / ".github/actions"
 WF = ROOT / ".github/workflows"
 OWN = {"ci.yml", "release.yml"}  # the platform's own workflows: neither a caller nor called
+CI_CONCURRENCY = {"group": "${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}",
+                  "cancel-in-progress": "${{ github.event_name == 'pull_request' }}"}
 CALLED = sorted(p.name for p in WF.glob("platform-*.yml"))
 HOME_CALLED = sorted(p.name for p in WF.glob("home-*.yml"))  # the home side's, checked by scripts/home-callers-test.py
 CALLERS = sorted(p.name for p in WF.glob("*.yml") if p.name not in OWN and p.name not in CALLED + HOME_CALLED)
@@ -122,6 +124,9 @@ class Callers(unittest.TestCase):
     def test_this_repository_runs_no_caller(self):
         """The owner's callers live in the private config repository only, so a second repository never deploys the same host."""
         self.assertEqual(CALLERS, [])
+
+    def test_ci_cancels_only_a_pull_requests_previous_run(self):
+        self.assertEqual(workflow("ci.yml")["concurrency"], CI_CONCURRENCY)
 
     def test_ci_calls_none_of_the_platforms_workflows(self):
         r = run_callers(WF)
