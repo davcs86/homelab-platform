@@ -1,7 +1,11 @@
 #!/usr/bin/env python3
 """Renders the beszel_agent role's unit and env templates with the example's values and checks what the agent reads and may do."""
+import json
 import re
+import shutil
+import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -10,7 +14,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
-from child_env import isolate  # noqa: E402
+from child_env import child_env, isolate  # noqa: E402
 
 isolate()  # in-process production code starts its children under the allow-list
 
@@ -96,6 +100,37 @@ class Env(unittest.TestCase):
             self.assertIn("Restart=on-failure", sections["[Service]"])
             self.assertIn("RestartSec=5", sections["[Service]"])
             self.assertFalse([s for s in sections["[Service]"] if s.startswith("StartLimit")])
+
+
+class Asserts(unittest.TestCase):
+    TASKS = yaml.safe_load((ROLE / "tasks/main.yml").read_text())
+    ASSERTS = [t for t in TASKS if "ansible.builtin.assert" in t]
+    VAR = re.compile(r"\b(beszel_[a-z0-9_]+|monitor_[a-z0-9_]+)\b")
+
+    def test_each_asserts_message_names_every_variable_it_checks(self):
+        """A failed assert names what to set: on a home host without beszel_hub_public_key the message must say so."""
+        self.assertTrue(self.ASSERTS)
+        for t in self.ASSERTS:
+            a = t["ansible.builtin.assert"]
+            checked = set(self.VAR.findall(" ".join(a["that"])))
+            self.assertEqual(checked - set(self.VAR.findall(a["fail_msg"])), set(), t["name"])
+        pins = next(t["ansible.builtin.assert"] for t in self.ASSERTS if "beszel_hub_public_key" in " ".join(t["ansible.builtin.assert"]["that"]))
+        self.assertEqual(set(self.VAR.findall(" ".join(pins["that"]))), {"beszel_hub_public_key", "beszel_agent_version", "beszel_agent_sha256"})
+
+    @unittest.skipUnless(shutil.which("ansible-playbook"), "ansible-playbook is required")
+    def test_a_host_without_the_hub_public_key_is_told_to_set_it(self):
+        d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        values = {"beszel_agent_version": "0.0.0", "beszel_agent_sha256": "0" * 64, "beszel_agent_mode": "push",
+                  "monitor_private_hostname": "monitor.example.test", "beszel_agent_token": "t", "beszel_agent_fingerprint": "f"}
+        (d / "play.yml").write_text(yaml.safe_dump([{"hosts": "localhost", "gather_facts": False, "vars": {**role_defaults(), **values},
+                                                      "tasks": self.ASSERTS}]))
+        r = subprocess.run(["ansible-playbook", "-i", "localhost,", "-c", "local", str(d / "play.yml")], cwd=d,
+                           capture_output=True, text=True, env=child_env(), timeout=300)
+        self.assertNotEqual(r.returncode, 0)
+        failed = [json.loads(ln.split(" => ", 1)[1]) for ln in r.stdout.splitlines() if ln.startswith("fatal: [localhost]: FAILED! => ")]
+        self.assertEqual(len(failed), 1, r.stdout[-2000:])
+        self.assertIn("beszel_hub_public_key", failed[0]["msg"])
 
 
 if __name__ == "__main__":
