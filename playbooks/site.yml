@@ -80,6 +80,11 @@
     - stack
     - tenant
     - tailscale
+    - role: beszel_agent
+      vars:
+        beszel_agent_hub_address: "{{ edge_tailnet_ipv4 }}"
+        beszel_agent_token: "{{ edge_secrets['beszel_token_' ~ inventory_hostname | replace('-', '_')] }}"
+        beszel_agent_fingerprint: "{{ edge_secrets['beszel_fingerprint_' ~ inventory_hostname | replace('-', '_')] }}"
     - monitoring
     - backup
     - role: pgbackrest_repo

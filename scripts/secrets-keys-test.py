@@ -198,6 +198,17 @@ class Repository(unittest.TestCase):
         self.assertEqual({k for k in used if k.startswith("beszel_")}, edge)
         self.assertEqual({k for k in held if k.startswith("beszel_")}, edge)
 
+    def test_a_renamed_or_dropped_beszel_read_leaves_the_edges_key_unused(self):
+        systems = "beszel_systems:\n  - {name: edge-01, mode: push}\n"
+        hosts = "all:\n  children:\n    edge:\n      hosts:\n        edge-01: {}\n"
+        read = "t: \"{{ edge_secrets['beszel_%s_' ~ inventory_hostname | replace('-', '_')] }}\"\n"
+        def used(playbook):
+            d = tree({f"{VARS}/main.yml": systems, instance.inventory_file(Path()).as_posix(): hosts, "playbooks/site.yml": playbook})
+            return {k for k in secret_keys.used_keys(d, d) if k.endswith("edge_01")}
+        self.assertEqual(used(read % "token" + read % "fingerprint"), {"beszel_token_edge_01", "beszel_fingerprint_edge_01"})
+        self.assertEqual(used(read % "token" + read % "fingerprint_renamed"), {"beszel_token_edge_01"})
+        self.assertEqual(used("x: 1\n"), {"beszel_token_edge_01"})  # the hub still reads every push token
+
     def test_the_instance_reads_each_key_from_the_file_that_holds_it(self):
         """The cause of a failed deploy: sso_smtp read a tenant's keys from the platform's files."""
         self.assertEqual(secret_keys.instance_misplaced_reads(), [])

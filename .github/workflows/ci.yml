@@ -47,6 +47,8 @@ jobs:
         run: python3 scripts/bump-platform-test.py
       - name: Every secret key the roles read exists in the example's SOPS files
         run: python3 scripts/secrets-keys-test.py
+      - name: Beszel agent role - unit sandboxing, push and pull env, no secret in either (rendered with the example's values)
+        run: python3 scripts/beszel-agent-test.py
       - name: Tenant manifests and registry - schema, forbidden fields, subnets, ports, references, env rendering (the example's tenants)
         run: python3 scripts/tenant-manifest-test.py
       - name: The instance schema - every value the platform needs, named by key when missing or mistyped
