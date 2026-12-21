@@ -121,6 +121,19 @@ class InstanceSchema(unittest.TestCase):
         self.assertEqual(self.check()[0], 0)
 
 
+    def test_beszel_owner_is_an_lldap_user_id(self):
+        """The owner is an lldap user id and the local part of <owner>@monitor.invalid, the hub's superuser email."""
+        for good in ("ops_admin", "ops.admin", "o-1"):
+            with self.subTest(good):
+                self.edit(lambda d, g=good: d.update(beszel_owner=g))
+                self.assertEqual(self.check()[0], 0, self.check()[1])
+        for bad in ("ops admin", "ops@admin", "Ops", ".ops", "ops.", "ops..admin", "-ops", ""):
+            with self.subTest(bad):
+                self.edit(lambda d, b=bad: d.update(beszel_owner=b))
+                rc, out = self.check()
+                self.assertEqual(rc, 1, out)
+                self.assertIn("beszel_owner", out)
+
 class NodeRules(unittest.TestCase):
     def setUp(self):
         tmp = Path(tempfile.mkdtemp())
