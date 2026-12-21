@@ -677,6 +677,10 @@
 - name: Headscale nodes, for the Beszel pull systems
   ansible.builtin.command: "docker compose -f {{ edge_root }}/compose.yml exec -T headscale headscale nodes list -o json"
   register: _hs_nodes_beszel
+  # A headscale the "Restart headscale" handler just restarted answers late; failed_when still holds once the retries run out.
+  until: _hs_nodes_beszel.rc == 0
+  retries: 10
+  delay: 3
   changed_when: false
   failed_when: false
   check_mode: false
@@ -689,8 +693,8 @@
 - name: Say why the Beszel systems are left as they are
   ansible.builtin.debug:
     msg: >-
-      headscale did not list its nodes (not healthy, or the query failed): the hub keeps its current systems
-      until deploy runs again with headscale up
+      headscale did not list its nodes within 30 s (down, still restarting, or the query failed): the hub keeps its
+      current systems until deploy runs again with headscale up
   when: not _beszel_nodes_read and _beszel_pull | length > 0
   vars:
     _beszel_pull: "{{ beszel_systems | selectattr('mode', 'equalto', 'pull') | list }}"
