@@ -197,7 +197,12 @@ class Repository(unittest.TestCase):
         used, held = secret_keys.used_keys(), secret_keys.file_keys()
         edge = {"beszel_hub_key", "beszel_user_password", "beszel_token_edge_01", "beszel_fingerprint_edge_01", "beszel_token_db_1"}
         self.assertEqual({k for k in used if k.startswith("beszel_")}, edge)
-        self.assertEqual({k for k in held if k.startswith("beszel_")}, edge)
+        self.assertLessEqual(edge, held)
+        # Held as init-secrets writes them: the hub's two and each push system's pair in the platform or home file.
+        v = yaml.safe_load((instance.vars_dir() / "main.yml").read_text())
+        where = core_secret_keys.beszel_keys(v, yaml.safe_load(instance.inventory_file().read_text()))
+        generated = set(core_secret_keys.BESZEL_FIXED_KEYS) | set(where["edge"]) | set(where["home"])
+        self.assertEqual({k for k in held if k.startswith("beszel_")}, generated)
 
     def test_a_renamed_or_dropped_beszel_read_leaves_the_edges_key_unused(self):
         systems = "beszel_systems:\n  - {name: edge-01, mode: push}\n"

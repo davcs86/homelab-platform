@@ -112,6 +112,7 @@ def wanted_keys(model: dict) -> set[str]:
     for base in init_secrets.TENANT_TLS_SETS:
         keys = (keys - {base}) | set(init_secrets.tenant_tls_keys(base))
     keys |= {k[:-len("_pbkdf2")] for k in keys if k.endswith("_pbkdf2")}
+    keys |= {k for ks in init_secrets.BESZEL.values() for k in ks}  # each push system's pair, as init-secrets writes it
     return keys.union(*sets(keys))  # a set is kept whole, its CA key included
 
 
