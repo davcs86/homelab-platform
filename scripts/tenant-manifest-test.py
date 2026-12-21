@@ -33,7 +33,7 @@ tenant_test_vars.require_example()
 ROOT = Path(__file__).resolve().parent.parent
 FIXTURES = tenant_test_vars.fixture_tree()  # the example instance's tenants beside ok-ldap, as one model root
 PLATFORM = {
-    "gatus_port": 8081, "authelia_port": 9091, "lldap_ui_port": 17170,
+    "gatus_port": 8081, "authelia_port": 9091, "lldap_ui_port": 17170, "beszel_port": 8090,
     "public_zone": "public.example.com",
     "private_zone": "private.example.com",
     "authelia_public_hostname": "auth.public.example.com",
@@ -527,7 +527,7 @@ class Refusals(unittest.TestCase):
 
     def test_a_host_port_the_core_binds_is_refused(self):
         for port, owner in ((8080, "headscale"), (9090, "headscale"), (2586, "ntfy"), (2019, "caddy"), (8081, "gatus_port"),
-                            (9091, "authelia_port"), (17170, "lldap_ui_port")):
+                            (9091, "authelia_port"), (17170, "lldap_ui_port"), (8090, "beszel_port")):
             def edit(v, port=port):
                 v["edge_tenants"][2]["routes"]["enqueue"]["host_port"] = port
             with self.subTest(port), self.assertRaisesRegex(tenant_model.TenantError,

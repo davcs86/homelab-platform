@@ -1,0 +1,209 @@
+#!/usr/bin/env python3
+"""Renders the Beszel hub's config.yml, env file and compose service from the instance's group_vars plus fake secrets, and
+checks them and the stack tasks that write them against the plan (Task 4): systems, owner, env, hub key, secret reads."""
+import re
+import sys
+import unittest
+from pathlib import Path
+
+import jinja2
+import yaml
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "scripts"))
+import core_secret_keys  # noqa: E402
+import instance  # noqa: E402
+import secret_keys  # noqa: E402
+import tenant_test_vars  # noqa: E402
+from child_env import isolate  # noqa: E402
+
+isolate()  # in-process production code starts its children under the allow-list
+
+tenant_test_vars.require_example()
+
+TEMPLATES = ROOT / "roles/stack/templates"
+TASKS = yaml.safe_load((ROOT / "roles/stack/tasks/main.yml").read_text())
+AGENT_PORT = 45876  # upstream's default (internal/hub/config/config.go), the agents' LISTEN port
+PULL_IP = "100.64.0.7"
+
+
+def load_vars():
+    raw = {}
+    for f in instance.edge_vars_files():
+        raw.update(yaml.safe_load(f.read_text()) or {})
+    env = jinja2.Environment(undefined=jinja2.StrictUndefined)
+    resolved = dict(raw)
+    for _ in range(10):  # values reference each other ("monitor.{{ public_zone }}")
+        nxt = {k: env.from_string(v).render(**resolved) if isinstance(v, str) and "{{" in v and "_secrets" not in v else v
+               for k, v in resolved.items()}
+        if nxt == resolved:
+            break
+        resolved = nxt
+    return resolved
+
+
+class Secrets(dict):
+    """edge_secrets that records each key a template reads and answers <key>-FAKE; it holds every key but `absent`."""
+
+    def __init__(self, absent=()):
+        super().__init__()
+        self.read, self.absent = set(), set(absent)
+
+    def __contains__(self, key):
+        return key not in self.absent
+
+    def __missing__(self, key):
+        self.read.add(key)
+        return f"{key}-FAKE"
+
+    def __getitem__(self, key):
+        self.read.add(key)
+        return super().__getitem__(key)
+
+
+V = load_vars()
+# trim_blocks as Ansible's template module; to_json as Ansible's filter.
+ENV = jinja2.Environment(undefined=jinja2.StrictUndefined, trim_blocks=True)
+ENV.filters["to_json"] = lambda v: __import__("json").dumps(v)
+PULL = [s["name"] for s in V["beszel_systems"] if s["mode"] == "pull"]
+PUSH = [s["name"] for s in V["beszel_systems"] if s["mode"] == "push"]
+OWNER_EMAIL = f"{V['beszel_owner']}@monitor.invalid"
+
+
+def render(name, addresses=None, secrets=None):
+    s = Secrets() if secrets is None else secrets
+    ctx = {**V, "edge_secrets": s, "ansible_managed": "test",
+           "beszel_pull_addresses": {n: PULL_IP for n in PULL} if addresses is None else addresses}
+    return ENV.from_string((TEMPLATES / name).read_text()).render(**ctx)
+
+
+def systems(addresses=None, secrets=None):
+    return yaml.safe_load(render("beszel-config.yml.j2", addresses, secrets))["systems"]
+
+
+def env_lines(secrets=None):
+    return [line for line in render("beszel.env.j2", secrets=secrets).splitlines() if line and not line.startswith("#")]
+
+
+def task(name):
+    def walk(ts):
+        for t in ts:
+            yield t
+            yield from walk(t.get("block", []))
+    return next(t for t in walk(TASKS) if t.get("name") == name)
+
+
+class Config(unittest.TestCase):
+    def test_the_example_has_both_kinds(self):
+        self.assertTrue(PUSH and PULL)
+
+    def test_config_lists_every_system_once(self):
+        names = [s["name"] for s in systems()]
+        self.assertEqual(names, [s["name"] for s in V["beszel_systems"]])
+        self.assertEqual(len(names), len(set(names)))
+
+    def test_push_system_has_token_and_no_host_ip(self):
+        by_name = {s["name"]: s for s in systems()}
+        for name in PUSH:
+            with self.subTest(name):
+                self.assertEqual(by_name[name], {"name": name, "host": name, "port": AGENT_PORT,
+                                                 "token": f"beszel_token_{name.replace('-', '_')}-FAKE", "users": [OWNER_EMAIL]})
+
+    def test_pull_system_host_is_its_tailnet_ip(self):
+        by_name = {s["name"]: s for s in systems()}
+        for name in PULL:
+            with self.subTest(name):
+                self.assertEqual(by_name[name], {"name": name, "host": PULL_IP, "port": AGENT_PORT, "users": [OWNER_EMAIL]})
+
+    def test_pull_system_without_an_address_is_left_out(self):
+        self.assertEqual([s["name"] for s in systems({})], PUSH)
+
+    def test_push_system_without_a_loaded_token_is_left_out(self):
+        """A site's token is in its node file, which the edge loads only when the instance holds it (EDGE-06's shape)."""
+        missing = PUSH[1]
+        s = Secrets(absent={f"beszel_token_{missing.replace('-', '_')}"})
+        self.assertEqual([x["name"] for x in systems(secrets=s)], [n for n in PUSH + PULL if n != missing])
+        self.assertEqual(task("Say why Beszel cannot watch a push system yet")["when"],
+                         "('beszel_token_' ~ item | replace('-', '_')) not in edge_secrets")
+
+    def test_users_is_owner_invalid_email(self):
+        self.assertEqual({tuple(s["users"]) for s in systems()}, {(OWNER_EMAIL,)})
+
+
+class Env(unittest.TestCase):
+    def test_env_disables_password_auth_and_user_creation_absent(self):
+        self.assertEqual(env_lines(), [
+            f"APP_URL=https://{V['monitor_public_hostname']}", "DISABLE_PASSWORD_AUTH=true", f"USER_EMAIL={OWNER_EMAIL}",
+            "USER_PASSWORD='beszel_user_password-FAKE'", "CHECK_UPDATES=false", "CONTAINER_DETAILS=false",
+            "OAUTH_DISABLE_POPUP=true"])
+        self.assertNotIn("USER_CREATION", render("beszel.env.j2"))
+
+    def test_env_has_no_secret_but_user_password(self):
+        s = Secrets()
+        lines = env_lines(s)
+        self.assertEqual(s.read, {"beszel_user_password"})
+        self.assertEqual([line.split("=")[0] for line in lines if "-FAKE" in line], ["USER_PASSWORD"])
+
+    def test_env_file_is_written_without_a_handler(self):
+        t = task("Beszel environment")
+        self.assertEqual(t["ansible.builtin.template"]["src"], "beszel.env.j2")
+        self.assertNotIn("notify", t)
+        self.assertIs(t["no_log"], True)
+
+
+class Service(unittest.TestCase):
+    def test_compose_service_shape(self):
+        env = jinja2.Environment(undefined=jinja2.ChainableUndefined, trim_blocks=True)
+        compose = yaml.safe_load(env.from_string((TEMPLATES / "compose.yml.j2").read_text()).render(
+            edge_tenant_model={"links": []}, beszel_port=V["beszel_port"], beszel_hub_image="hub@sha256:x"))
+        svc = compose["services"]["beszel"]
+        self.assertEqual(svc["network_mode"], "host")
+        self.assertEqual(svc["command"], ["serve", "--http", f"127.0.0.1:{V['beszel_port']}"])
+        self.assertEqual(svc["healthcheck"]["test"], ["CMD", "/beszel", "health", "--url", f"http://127.0.0.1:{V['beszel_port']}"])
+        self.assertEqual((svc["user"], svc["read_only"], svc["env_file"]), ("10001:10001", True, ["./beszel/beszel.env"]))
+        self.assertEqual(svc["volumes"], ["beszel-data:/beszel_data"])
+        self.assertNotIn("ports", svc)
+        self.assertEqual((svc["cap_drop"], svc["security_opt"]), (["ALL"], ["no-new-privileges:true"]))  # *hardening
+        self.assertIn("beszel-data", compose["volumes"])
+
+    def test_hub_key_reaches_ssh_keygen_on_stdin_only(self):
+        t = task("Public half of the Beszel hub key")
+        self.assertEqual(t["ansible.builtin.command"]["argv"], ["ssh-keygen", "-y", "-f", "/dev/stdin"])
+        self.assertEqual(t["ansible.builtin.command"]["stdin"], "{{ edge_secrets.beszel_hub_key }}")
+        self.assertIs(t["no_log"], True)
+        check = task("The Beszel hub key is the inventory's public key")
+        self.assertIn("beszel_hub_public_key", " ".join(check["ansible.builtin.assert"]["that"]))
+        self.assertIn("init-secrets", check["ansible.builtin.assert"]["fail_msg"])
+
+    def test_the_restart_is_the_hash_compare_not_a_handler(self):
+        for name in ("Beszel hub key", "Beszel systems"):
+            self.assertNotIn("notify", task(name))
+        restart = task("Restart Beszel")
+        self.assertEqual(restart["ansible.builtin.command"], "docker compose -f {{ edge_root }}/compose.yml restart beszel")
+        self.assertIs(restart["changed_when"], True)
+        self.assertIn("_beszel_hash.stdout_lines[0] != _beszel_hash.stdout_lines[1]", task("Restart Beszel on a key or systems change")["when"])
+
+
+class SecretReads(unittest.TestCase):
+    """The drift guard: the keys the hub's templates and tasks read are the ones secret_keys and core_secret_keys model."""
+
+    def test_the_hubs_secret_reads_are_the_modelled_ones(self):
+        s = Secrets()
+        render("beszel-config.yml.j2", secrets=s)
+        render("beszel.env.j2", secrets=s)
+        text = (ROOT / "roles/stack/tasks/main.yml").read_text()
+        static = set(secret_keys.DOTTED.findall(text)) | set(secret_keys.SUBSCRIPT.findall(text))
+        read = {k for k in s.read | static if k.startswith("beszel_")}
+        hub = set(core_secret_keys.beszel_hub_keys(V))
+        self.assertEqual(read, hub)
+        self.assertEqual(hub, {"beszel_hub_key", "beszel_user_password", *(f"beszel_token_{n.replace('-', '_')}" for n in PUSH)})
+        # secret_keys counts a site's token only while the instance holds its node file, as the edge loads it.
+        unloaded = {f"beszel_token_{s['name'].replace('-', '_')}" for s in V["beszel_systems"]
+                    if s.get("site") and not (instance.secrets_dir() / f"nodes/{s['site']}/heartbeat.sops.yaml").is_file()}
+        self.assertEqual(unloaded, {"beszel_token_pve_1"})  # the example has no node directory
+        self.assertLessEqual(hub - unloaded, secret_keys.used_keys())
+        self.assertFalse(unloaded & secret_keys.used_keys())
+
+
+if __name__ == "__main__":
+    unittest.main()

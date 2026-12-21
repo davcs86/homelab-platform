@@ -56,10 +56,13 @@ def used_keys(root: Path = ROOT, inst: Path | None = None) -> set[str]:
                 used |= {i["key"] for i in registries.get(registry, []) if isinstance(i, dict) and isinstance(i.get("key"), str)}
     v = tenant_model.load_vars(*(f for f in instance.edge_vars_files(inst) if f.is_file()))
     used |= tenant_model.secret_keys(inst, v)
-    # The beszel_agent role names its keys by system (edge_secrets['beszel_token_' ~ ...]): the hub's two and the edge's own pair.
+    # Keys named by system (edge_secrets['beszel_token_' ~ ...]): the hub's (each push token) and the edge agent's own pair.
+    # A site's token is in its node file, which the edge loads only when the instance holds it (else the hub leaves it out).
     if v.get("beszel_systems"):
         hosts = yaml.safe_load(f.read_text()) if (f := instance.inventory_file(inst)).is_file() else {}
-        used |= set(core_secret_keys.BESZEL_FIXED_KEYS) | set(core_secret_keys.beszel_keys(v, hosts)["edge"])
+        where = core_secret_keys.beszel_keys(v, hosts)
+        unloaded = {k for k, site in where["node"].items() if not (instance.secrets_dir(inst) / f"nodes/{site}/heartbeat.sops.yaml").is_file()}
+        used |= (set(core_secret_keys.beszel_hub_keys(v)) - unloaded) | set(where["edge"])
     # Read only inside a role or tasks the switch skips (the edge's repository, the DB host's side): not used while it is off.
     off = set(core_secret_keys.PGBACKREST_REPO_KEYS + core_secret_keys.PKI_KEYS + core_secret_keys.PGBACKREST_DB_KEYS)
     return used if v.get("pgbackrest_repo_enabled") else used - off

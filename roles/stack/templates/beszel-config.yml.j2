@@ -1,0 +1,13 @@
+# {{ ansible_managed }}
+# The hub syncs this at start and deletes every system not listed, with its history.
+systems:
+{% for s in beszel_systems if (s.mode == 'push' and ('beszel_token_' ~ s.name | replace('-', '_')) in edge_secrets)
+                          or s.name in beszel_pull_addresses %}
+  - name: {{ s.name }}
+    host: {{ s.name if s.mode == 'push' else beszel_pull_addresses[s.name] }}
+    port: 45876
+{% if s.mode == 'push' %}
+    token: {{ edge_secrets['beszel_token_' ~ s.name | replace('-', '_')] | to_json }}
+{% endif %}
+    users: [{{ (beszel_owner ~ '@monitor.invalid') | to_json }}]
+{% endfor %}

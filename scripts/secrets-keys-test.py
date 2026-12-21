@@ -100,7 +100,7 @@ class Extraction(unittest.TestCase):
     def test_tenant_keys_are_counted(self):
         example, fixtures = tenant_test_vars.EXAMPLE, tenant_test_vars.FIXTURES_DIR
         platform = ("public_zone: public.example.com\nprivate_zone: private.example.com\n"
-                    "gatus_port: 8081\nauthelia_port: 9091\nlldap_ui_port: 17170\n"
+                    "gatus_port: 8081\nauthelia_port: 9091\nlldap_ui_port: 17170\nbeszel_port: 8090\n"
                     "ratelimit: {login: {events: 5, window: 1m}, login_hourly: {events: 30, window: 1h}, mcp: {events: 120, window: 1m}}\n"
                     "authelia_public_hostname: auth.public.example.com\nheadscale_hostname: hs.example.com\n"
                     "status_private_hostname: status.private.example.com\nntfy_private_hostname: ntfy.private.example.com\n"
@@ -190,9 +190,11 @@ class Repository(unittest.TestCase):
                          f"the core SOPS files lack {sorted(missing)}: run Actions -> init-secrets with fill_missing "
                          "(generated credentials) or add the operator value by hand; see the README beside the instance's SOPS files")
 
-    def test_the_edges_beszel_keys_are_read_and_held_and_other_hosts_pairs_are_not(self):
+    def test_the_edges_beszel_keys_are_read_and_held_and_other_hosts_fingerprints_are_not(self):
+        """The hub reads each push system's token it can load (home.sops.yaml's too; pve-1's node file is not in the example);
+        the edge agent its own pair."""
         used, held = secret_keys.used_keys(), secret_keys.file_keys()
-        edge = {"beszel_hub_key", "beszel_user_password", "beszel_token_edge_01", "beszel_fingerprint_edge_01"}
+        edge = {"beszel_hub_key", "beszel_user_password", "beszel_token_edge_01", "beszel_fingerprint_edge_01", "beszel_token_db_1"}
         self.assertEqual({k for k in used if k.startswith("beszel_")}, edge)
         self.assertEqual({k for k in held if k.startswith("beszel_")}, edge)
 

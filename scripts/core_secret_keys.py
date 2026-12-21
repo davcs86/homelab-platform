@@ -42,6 +42,11 @@ def beszel_keys(vars: dict, hosts: dict) -> dict[str, dict[str, str | None]]:
     return out
 
 
+def beszel_hub_keys(vars: dict) -> list[str]:
+    """The keys the hub reads at deploy (roles/stack): its two and each push system's token, wherever that system's file is."""
+    return BESZEL_FIXED_KEYS + [f"beszel_token_{s['name'].replace('-', '_')}" for s in vars.get("beszel_systems") or [] if s["mode"] == "push"]
+
+
 def inventory_keys(vars: dict, hosts: dict) -> dict[str, list[str]]:
     """The keys the inventory names: each DB workload's password (generated), each core OIDC client's secret (created whole
     with its `_pbkdf2` hash, Authelia's copy; fill-missing refuses half a pair), each host's gate public key (set by hand)."""
