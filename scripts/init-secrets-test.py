@@ -74,8 +74,10 @@ SSO_TOKENS = ["authelia_session_secret", "authelia_storage_encryption_key", "aut
               "authelia_ldap_bind_password", "lldap_jwt_secret", "lldap_key_seed", "lldap_admin_password"]
 SSO_GENERATED = SSO_TOKENS + ["authelia_oidc_jwks_key"]
 OIDC_PAIR_KEYS = [k + s for k in getattr(init_secrets, "OIDC_CLIENT_KEYS", []) for s in ("", "_pbkdf2")]
-BESZEL_ALL = ["beszel_hub_key", "beszel_user_password", "beszel_token_edge_01", "beszel_fingerprint_edge_01", "beszel_token_pve_1",
-              "beszel_fingerprint_pve_1", "beszel_token_db_1", "beszel_fingerprint_db_1"]  # the example's systems (llm-1 pulls: none)
+# The instance's push systems' pairs by file (edge, node: key -> site, home); a pull system holds none.
+BESZEL_WHERE = core_secret_keys.beszel_keys(init_secrets.VARS, init_secrets.HOSTS)
+BESZEL_ALL = [*core_secret_keys.BESZEL_FIXED_KEYS, *(k for where in BESZEL_WHERE.values() for k in where)]
+BESZEL_PULL = [s["name"].replace("-", "_") for s in init_secrets.VARS.get("beszel_systems") or [] if s["mode"] == "pull"]
 PBKDF2 = re.compile(r"^\$pbkdf2-sha512\$310000\$([./A-Za-z0-9]{22})\$([./A-Za-z0-9]{86})$")
 SENDERS = {"a": {"senders": ["Alerts <alerts@example.com>"], "default_sender": "Alerts <alerts@example.com>"},
            "b": {"senders": ["Ops <ops@example.com>"], "default_sender": "Ops <ops@example.com>"}}
@@ -299,11 +301,12 @@ class FillMissing(unittest.TestCase):
         self.assertEqual(before["home.sops.yaml"]["gatus_heartbeat_pve_token"], "pve-OLD")
         r = self.fill(overlay=NODE_ON)
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(self.files(), sorted([*files, NODE_FILE]))
-        self.assertEqual(self.decrypt(NODE_FILE), {"gatus_heartbeat_pve_token": "pve-OLD"})
+        self.assertEqual(self.files(), sorted({*files, NODE_FILE}))
+        # A system of site example has its Beszel pair there already: it stays.
+        self.assertEqual(self.decrypt(NODE_FILE), {**before.get(NODE_FILE, {}), "gatus_heartbeat_pve_token": "pve-OLD"})
         self.assertEqual(self.decrypt("home.sops.yaml"), {k: v for k, v in before["home.sops.yaml"].items() if k != "gatus_heartbeat_pve_token"})
         self.assertEqual({n: b for n, b in self.snapshot().items() if n not in ("home.sops.yaml", NODE_FILE)},
-                         {n: b for n, b in files.items() if n != "home.sops.yaml"})  # every other file untouched
+                         {n: b for n, b in files.items() if n not in ("home.sops.yaml", NODE_FILE)})  # every other file untouched
         self.assertIn(f"moved gatus_heartbeat_pve_token from home.sops.yaml to {NODE_FILE}", r.stdout)
         self.assertNotIn("pve-OLD", r.stdout + r.stderr)
         files = self.snapshot()
@@ -317,16 +320,20 @@ class FillMissing(unittest.TestCase):
                            capture_output=True, text=True, check=False)
         self.assertEqual(r.returncode, 0, r.stderr)
         node = self.decrypt(NODE_FILE)
-        self.assertEqual(list(node), ["gatus_heartbeat_pve_token"])
+        self.assertEqual(list(node), sorted(["gatus_heartbeat_pve_token", *(k for k, site in BESZEL_WHERE["node"].items() if site == "example")]))
         self.assertRegex(node["gatus_heartbeat_pve_token"], r"^[A-Za-z0-9_-]{43}$")
         self.assertNotIn("gatus_heartbeat_pve_token", self.decrypt("home.sops.yaml"))
         self.assertNotIn("gatus_heartbeat_pve_token", self.decrypt("platform.sops.yaml"))
-        self.assertIn(f"{NODE_FILE} 1", r.stdout)
+        self.assertIn(f"{NODE_FILE} {len(node)}", r.stdout)
 
-    # The example's systems: edge-01 (the edge host, push), pve-1 (push, site), db-1 (push), llm-1 (pull).
-    BESZEL_EDGE = ["beszel_fingerprint_edge_01", "beszel_token_edge_01"]
-    BESZEL_NODE = ["beszel_fingerprint_pve_1", "beszel_token_pve_1"]
-    BESZEL_HOME = ["beszel_fingerprint_db_1", "beszel_token_db_1"]
+    # The instance's push systems by file: each kind present, so no placement below passes for want of a system.
+    BESZEL_EDGE, BESZEL_HOME = sorted(BESZEL_WHERE["edge"]), sorted(BESZEL_WHERE["home"])
+    BESZEL_NODE = {f"nodes/{site}/heartbeat.sops.yaml": sorted(k for k, s in BESZEL_WHERE["node"].items() if s == site)
+                   for site in BESZEL_WHERE["node"].values()}
+    BESZEL_FILES = [*BESZEL_NODE, "home.sops.yaml", "platform.sops.yaml"]
+
+    def test_the_instance_has_a_push_system_of_each_kind(self):
+        self.assertTrue(self.BESZEL_EDGE and self.BESZEL_NODE and self.BESZEL_HOME, BESZEL_WHERE)
 
     def generate(self):
         env = tenant_test_vars.instance_env({"SOPS_AGE_SSH_PRIVATE_KEY_FILE": self.env["SOPS_AGE_SSH_PRIVATE_KEY_FILE"], **REPO_OFF, **OPERATOR_ENV})
@@ -334,28 +341,28 @@ class FillMissing(unittest.TestCase):
                               capture_output=True, text=True, check=False)
 
     def assert_beszel_placed(self):
-        node, home, platform = (self.decrypt(n) for n in ("nodes/pve-1/heartbeat.sops.yaml", "home.sops.yaml", "platform.sops.yaml"))
+        home, platform = (self.decrypt(n) for n in ("home.sops.yaml", "platform.sops.yaml"))
         beszel = lambda d: sorted(k for k in d if k.startswith("beszel_"))  # noqa: E731
-        self.assertEqual(beszel(node), self.BESZEL_NODE)
+        for name, keys in self.BESZEL_NODE.items():
+            self.assertEqual(beszel(self.decrypt(name)), keys, name)
         self.assertEqual(beszel(home), self.BESZEL_HOME)
         self.assertEqual(beszel(platform), sorted(["beszel_hub_key", "beszel_user_password", *self.BESZEL_EDGE]))
-        for d in (node, home, platform):  # a pull system holds nothing
-            self.assertFalse([k for k in d if k.endswith("_llm_1")])
+        for d in (self.decrypt(n) for n in self.BESZEL_FILES):  # a pull system holds nothing
+            self.assertFalse([k for k in d for p in BESZEL_PULL if k.endswith(f"_{p}")])
 
     def test_beszel_keys_generated_per_system_and_file(self):
         r = self.generate()
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assert_beszel_placed()
         self.assertRegex(self.decrypt("platform.sops.yaml")["beszel_user_password"], r"^[A-Za-z0-9_-]{40}$")
-        for d in (self.decrypt(n) for n in ("nodes/pve-1/heartbeat.sops.yaml", "home.sops.yaml", "platform.sops.yaml")):
+        for d in (self.decrypt(n) for n in self.BESZEL_FILES):
             for k in (k for k in d if k.startswith("beszel_token_")):
                 self.assertEqual(str(uuid.UUID(d[k], version=4)), d[k])
 
     def test_beszel_fingerprint_is_48_hex(self):
         self.assertEqual(self.generate().returncode, 0)
-        seen = {k: v for n in ("nodes/pve-1/heartbeat.sops.yaml", "home.sops.yaml", "platform.sops.yaml")
-                for k, v in self.decrypt(n).items() if k.startswith("beszel_fingerprint_")}
-        self.assertEqual(sorted(seen), sorted(k for k in self.BESZEL_EDGE + self.BESZEL_NODE + self.BESZEL_HOME if "fingerprint" in k))
+        seen = {k: v for n in self.BESZEL_FILES for k, v in self.decrypt(n).items() if k.startswith("beszel_fingerprint_")}
+        self.assertEqual(sorted(seen), sorted(k for k in BESZEL_ALL if k.startswith("beszel_fingerprint_")))
         for v in seen.values():
             self.assertRegex(v, r"^[0-9a-f]{48}$")
         self.assertEqual(len(set(seen.values())), len(seen))
@@ -369,8 +376,7 @@ class FillMissing(unittest.TestCase):
         self.assertRegex(pub, r"^ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI[A-P][A-Za-z0-9+/]{42}$")
         self.assertIn(pub, r.stdout.splitlines())  # the summary offers the public half, for beszel_hub_public_key
         self.assertNotIn("PRIVATE KEY", r.stdout + r.stderr)
-        for v in (v for n in ("nodes/pve-1/heartbeat.sops.yaml", "home.sops.yaml", "platform.sops.yaml") for k, v in self.decrypt(n).items()
-                  if k.startswith("beszel_") and k != "beszel_hub_key"):
+        for v in (v for n in self.BESZEL_FILES for k, v in self.decrypt(n).items() if k.startswith("beszel_") and k != "beszel_hub_key"):
             self.assertNotIn(v, r.stdout + r.stderr)
 
     def test_fill_missing_adds_beszel_keys_keeps_existing(self):
@@ -382,15 +388,14 @@ class FillMissing(unittest.TestCase):
         pub = [x for x in r.stdout.splitlines() if x.startswith("ssh-ed25519 ")]
         self.assertEqual(pub, [init_secrets.public_line(first["beszel_hub_key"])])
         self.assertNotIn("PRIVATE KEY", r.stdout + r.stderr)
-        # one pair lost: only it comes back, the hub key and every other value stay
-        node = self.tmp / self.dir / "nodes/pve-1/heartbeat.sops.yaml"
-        node.unlink()
+        # one node's pair lost: only it comes back, the hub key and every other value stay
+        name, lost = next(iter(self.BESZEL_NODE.items()))
+        (self.tmp / self.dir / name).unlink()
         r = self.fill()
         self.assertEqual(r.returncode, 0, r.stderr)
         again = self.read()
-        self.assertEqual({k: v for k, v in again.items() if k in first and not k.startswith("beszel_fingerprint_pve") and not k.startswith("beszel_token_pve")},
-                         {k: v for k, v in first.items() if not k.startswith("beszel_fingerprint_pve") and not k.startswith("beszel_token_pve")})
-        self.assertNotEqual(again["beszel_token_pve_1"], first["beszel_token_pve_1"])
+        self.assertEqual({k: v for k, v in again.items() if k not in lost}, {k: v for k, v in first.items() if k not in lost})
+        self.assertTrue(all(again[k] != first[k] for k in lost))
         self.assertEqual([x for x in r.stdout.splitlines() if x.startswith("ssh-ed25519 ")], [])  # the hub key was not generated again
         files = self.snapshot()
         r = self.fill()
@@ -398,8 +403,9 @@ class FillMissing(unittest.TestCase):
         self.assertEqual(self.snapshot(), files)
 
     def test_the_examples_hub_key_matches_its_public_key(self):
+        """The instance under test's own key pair; every example is encrypted to the platform example's test key."""
         env = child_env({"SOPS_AGE_KEY_FILE": str(instance.secrets_dir(tenant_test_vars.EXAMPLE) / "test-age-key.txt")})
-        out = subprocess.run(["sops", "decrypt", "--output-type", "yaml", str(instance.secrets_dir(tenant_test_vars.EXAMPLE) / "platform.sops.yaml")],
+        out = subprocess.run(["sops", "decrypt", "--output-type", "yaml", str(instance.secrets_dir() / "platform.sops.yaml")],
                              env=env, capture_output=True, text=True, check=True).stdout
         self.assertEqual(init_secrets.public_line(yaml.safe_load(out)["beszel_hub_key"]), init_secrets.VARS["beszel_hub_public_key"])
 
@@ -563,6 +569,18 @@ class Registry(unittest.TestCase):
         for monitors, expect in (([beat, probe], {"gatus_heartbeat_x_token"}), ([probe], set()), ([], set())):
             got = init_secrets.key_sets(FIXTURE_MODEL, {**init_secrets.VARS, "edge_monitors": monitors, "pgbackrest_repo_enabled": False}, init_secrets.HOSTS)["GENERATED"]
             self.assertEqual({k for k in got if k.startswith("gatus_heartbeat_") and k != "gatus_heartbeat_backup_token"}, expect)
+
+    def test_a_push_systems_pair_is_placed_by_the_edge_group_and_its_site(self):
+        """The placement the instance-derived Beszel expectations rely on, on a fixed fixture: the edge host's pair in the
+        platform file, a site's in its node file, another push system's at home, a pull system's nowhere."""
+        systems = {"beszel_systems": [{"name": "edge-01", "mode": "push"}, {"name": "pve-1", "mode": "push", "site": "pve-1"},
+                                      {"name": "db-1", "mode": "push"}, {"name": "llm-1", "mode": "pull"}]}
+        hosts = {"all": {"children": {"edge": {"hosts": {"edge-01": {}}}}}}
+        pair = lambda n: [f"beszel_token_{n}", f"beszel_fingerprint_{n}"]  # noqa: E731
+        self.assertEqual(core_secret_keys.beszel_keys(systems, hosts), {"edge": dict.fromkeys(pair("edge_01")),
+                         "node": dict.fromkeys(pair("pve_1"), "pve-1"), "home": dict.fromkeys(pair("db_1"))})
+        self.assertEqual(core_secret_keys.beszel_hub_keys(systems), ["beszel_hub_key", "beszel_user_password", "beszel_token_edge_01",
+                                                                     "beszel_token_pve_1", "beszel_token_db_1"])
 
     def test_the_pgbackrest_heartbeat_token_follows_the_repository_switch(self):
         for enabled in (True, False):

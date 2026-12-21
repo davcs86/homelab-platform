@@ -1,8 +1,12 @@
 #!/usr/bin/env python3
 """Renders the Beszel hub's config.yml, env file and compose service from the instance's group_vars plus fake secrets, and
 checks them and the stack tasks that write them against the plan (Task 4): systems, owner, env, hub key, secret reads."""
+import json
 import re
+import shutil
+import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -15,7 +19,7 @@ import core_secret_keys  # noqa: E402
 import instance  # noqa: E402
 import secret_keys  # noqa: E402
 import tenant_test_vars  # noqa: E402
-from child_env import isolate  # noqa: E402
+from child_env import child_env, isolate  # noqa: E402
 
 isolate()  # in-process production code starts its children under the allow-list
 
@@ -167,6 +171,32 @@ class Config(unittest.TestCase):
         self.assertEqual((q["register"], q["changed_when"], q["failed_when"], q["check_mode"]), ("_hs_nodes_beszel", False, False, False))
         self.assertIn("_hs_nodes_beszel.stdout", task("Tailnet addresses of the Beszel pull systems")["vars"]["_ipv4"])
         self.assertNotIn("_hs_nodes_caddy", (ROOT / "roles/stack/tasks/main.yml").read_text().split(self.NODES)[1])
+
+    @unittest.skipUnless(shutil.which("ansible-playbook"), "ansible-playbook is required")
+    def test_the_query_waits_out_a_restarting_headscale_then_gives_up_without_failing_the_play(self):
+        """The "Restart headscale" handler runs just before: a bounded retry, and an exhausted one leaves config.yml alone."""
+        q = task(self.NODES)
+        self.assertEqual((q["until"], q["retries"], q["delay"]), ("_hs_nodes_beszel.rc == 0", 10, 3))
+        d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+
+        def play(fails):
+            """The real task, its command a headscale that fails `fails` times then lists no node; delay 0."""
+            (d / "count").write_text("0")
+            (d / "hs").write_text(f"#!/bin/sh\nn=$(($(cat {d}/count) + 1)); echo $n > {d}/count\n"
+                                  f"[ $n -gt {fails} ] && echo '[]' && exit 0\necho 'Error: dial unix' >&2; exit 1\n")
+            (d / "hs").chmod(0o755)
+            report = {"name": "Report", "ansible.builtin.copy": {"dest": str(d / "out.json"), "mode": "0600",
+                      "content": "{{ {'rc': _hs_nodes_beszel.rc, 'read': _beszel_nodes_read} | to_json }}"}}
+            tasks = [{**q, "ansible.builtin.command": str(d / "hs"), "delay": 0}, task("Did headscale list its nodes for Beszel"), report]
+            (d / "play.yml").write_text(yaml.safe_dump([{"hosts": "localhost", "gather_facts": False, "tasks": tasks}]))
+            r = subprocess.run(["ansible-playbook", "-i", "localhost,", "-c", "local", str(d / "play.yml")], cwd=d,
+                               capture_output=True, text=True, env=child_env(), timeout=300)
+            self.assertEqual(r.returncode, 0, r.stdout[-2000:] + r.stderr[-2000:])
+            return json.loads((d / "out.json").read_text()), int((d / "count").read_text())
+
+        self.assertEqual(play(fails=4), ({"rc": 0, "read": True}, 5))
+        self.assertEqual(play(fails=99), ({"rc": 1, "read": False}, 11))  # 1 + 10 retries, then the fail-safe
 
     def test_users_is_owner_invalid_email(self):
         self.assertEqual({tuple(s["users"]) for s in systems()}, {(OWNER_EMAIL,)})

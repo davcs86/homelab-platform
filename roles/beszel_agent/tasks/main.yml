@@ -1,9 +1,19 @@
 ---
+- name: The agent's pins and the hub's public key are set
+  ansible.builtin.assert:
+    that:
+      - beszel_hub_public_key is defined
+      - beszel_agent_version is defined and beszel_agent_sha256 is defined
+    fail_msg: >-
+      beszel_agent: set beszel_hub_public_key in the inventory (the public line init-secrets printed, or ssh-keygen -y of the
+      SOPS beszel_hub_key); beszel_agent_version and beszel_agent_sha256 come from the platform's versions.yml
+      (-e @playbooks/group_vars/all/versions.yml).
+    quiet: true
+
 - name: This host is a Beszel system and every value its mode needs is set
   ansible.builtin.assert:
     that:
       - beszel_agent_mode in ['push', 'pull']
-      - beszel_agent_version is defined and beszel_agent_sha256 is defined and beszel_hub_public_key is defined
       - beszel_agent_mode != 'push' or (monitor_private_hostname is defined and beszel_agent_token | length > 0 and beszel_agent_fingerprint | length > 0)
       - beszel_agent_mode != 'pull' or beszel_agent_listen_address | length > 0
       - beszel_agent_hub_address | length == 0 or beszel_agent_hub_address is match('^[0-9]{1,3}(\.[0-9]{1,3}){3}$')
