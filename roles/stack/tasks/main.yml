@@ -327,7 +327,7 @@
       - authelia_oidc_clients | selectattr('id', 'equalto', 'beszel') | map(attribute='group', default='') | select | list | length == 1
     fail_msg: >-
       authelia_oidc_clients needs exactly one client with id: beszel and a group (the monitor group, e.g. group: monitor),
-      kind: web and redirect_uris for monitor_public_hostname, as examples/instance/inventory/group_vars/all/main.yml shows
+      kind: web and redirect_uris for monitor_public_hostname, as the example instance shows
     quiet: true
 
 - name: Beszel environment
