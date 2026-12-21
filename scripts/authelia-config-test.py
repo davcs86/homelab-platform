@@ -219,8 +219,9 @@ class Clients(unittest.TestCase):
                "app-staging-mcp-claude-ro": ("app-staging", ["app.read", "offline_access"], f"https://{staging}/agent"),
                "ok-mcp-claude": ("ok-mcp", ["ok-mcp", "offline_access"], f"https://{hooks}/mcp")}
         self.assertEqual(list(CLIENTS), [c["client_id"] for c in OIDC["clients"]])  # no duplicate id
-        self.assertEqual(set(CLIENTS), set(web) | set(mcp) | {"ok", "ok-mcp-claude-roles"})  # these two ask for groups: TenantModel
-        self.assertEqual(len(CLIENTS), 9)
+        # ok and ok-mcp-claude-roles ask for groups (TenantModel); beszel, which the stack requires, has its own test below.
+        self.assertEqual(set(CLIENTS), set(web) | set(mcp) | {"ok", "ok-mcp-claude-roles", "beszel"})
+        self.assertEqual(len(CLIENTS), 10)
         common = {"consent_mode": "explicit", "require_pkce": True, "pkce_challenge_method": "S256"}
         hashes = fake_secrets()
         for cid, (group, redirect) in web.items():
@@ -242,7 +243,10 @@ class Clients(unittest.TestCase):
 
     def test_every_client_group_is_declared_and_every_app_group_is_used(self):
         groups = V["sso_groups"] + V["edge_tenant_model"]["sso_groups"]
-        self.assertEqual(groups, ["sso_people", *(["app", "app-staging"] if tenant_test_vars.HOME else ["monitor"]), "ok", "ok-mcp"])
+        self.assertEqual(len(groups), len(set(groups)), groups)
+        self.assertEqual((V["sso_groups"][0], V["edge_tenant_model"]["sso_groups"]), ("sso_people", ["ok", "ok-mcp"]))
+        # monitor: the Beszel client's group, which the stack requires; the home example's app clients add theirs.
+        self.assertLessEqual({"monitor", *(["app", "app-staging"] if tenant_test_vars.HOME else [])}, set(V["sso_groups"]))
         apps = set(groups) - {"sso_people"}
         self.assertEqual({c["group"] for c in V["authelia_oidc_clients"] + V["edge_tenant_model"]["oidc_clients"]}, apps)
         self.assertEqual(set(OIDC["authorization_policies"]), apps)
