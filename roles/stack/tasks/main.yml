@@ -272,6 +272,16 @@
   when: edge_tenant_model.ldaps is none
 
 # ---------- Beszel hub ----------
+# Optional in the schema: the key exists only once init-secrets has printed its public line.
+- name: The inventory holds the Beszel hub's public key
+  ansible.builtin.assert:
+    that:
+      - beszel_hub_public_key is defined
+    fail_msg: >-
+      beszel_hub_public_key is not set: commit the public line init-secrets printed as beszel_hub_public_key
+      in the instance's group_vars (or `ssh-keygen -y` of platform.sops.yaml's beszel_hub_key)
+    quiet: true
+
 # The key only on stdin: argv reaches the process list and sudo's log.
 - name: Public half of the Beszel hub key
   ansible.builtin.command:

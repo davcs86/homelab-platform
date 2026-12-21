@@ -221,6 +221,12 @@ class Service(unittest.TestCase):
         self.assertEqual(t["ansible.builtin.command"]["stdin"], "{{ edge_secrets.beszel_hub_key }}")
         self.assertIs(t["no_log"], True)
         check = task("The Beszel hub key is the inventory's public key")
+        names = [t.get("name") for t in TASKS]
+        defined = task("The inventory holds the Beszel hub's public key")["ansible.builtin.assert"]
+        self.assertLess(names.index("The inventory holds the Beszel hub's public key"), names.index("Public half of the Beszel hub key"))
+        self.assertEqual(defined["that"], ["beszel_hub_public_key is defined"])
+        self.assertIn("commit the public line init-secrets printed as beszel_hub_public_key", defined["fail_msg"])
+        self.assertNotIn("{{", defined["fail_msg"])
         self.assertIn("beszel_hub_public_key", " ".join(check["ansible.builtin.assert"]["that"]))
         self.assertIn("init-secrets", check["ansible.builtin.assert"]["fail_msg"])
 

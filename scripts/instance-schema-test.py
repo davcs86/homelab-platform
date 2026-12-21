@@ -50,7 +50,18 @@ class InstanceSchema(unittest.TestCase):
 
     def test_the_example_sets_every_required_value(self):
         self.assertEqual(self.check()[0], 0)
-        self.assertEqual(set(SCHEMA["required"]), set(yaml.safe_load(self.main.read_text())))
+        # The hub's public key exists only once init-secrets has printed it: optional, its shape checked when set.
+        self.assertEqual(set(SCHEMA["required"]) | {"beszel_hub_public_key"}, set(yaml.safe_load(self.main.read_text())))
+        self.assertNotIn("beszel_hub_public_key", SCHEMA["required"])
+
+    def test_an_instance_without_the_hubs_public_key_yet_is_valid(self):
+        self.edit(lambda d: d.pop("beszel_hub_public_key"))
+        rc, out = self.check()
+        self.assertEqual(rc, 0, out)
+        r = subprocess.run([sys.executable, "-c", "import init_secrets, secret_keys; secret_keys.used_keys()"], capture_output=True,
+                           text=True, env=child_env({"PLATFORM_INSTANCE_DIR": str(self.inst), "PYTHONPATH": str(ROOT / "scripts")}),
+                           timeout=120, cwd=ROOT)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
     def test_a_missing_value_is_named(self):
         self.edit(lambda d: d.pop("do_region"))

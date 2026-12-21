@@ -20,7 +20,6 @@
     "backup_local_retention_days",
     "backup_remote_enabled",
     "backup_schedule",
-    "beszel_hub_public_key",
     "beszel_owner",
     "beszel_port",
     "beszel_systems",
