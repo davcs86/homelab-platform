@@ -41,7 +41,7 @@ REF = re.compile(r"\$\{([^}]*)\}")
 MAX_DEPTH = 10
 # Host ports the core binds: its compose file's literal publishes and Caddy's admin API, plus the inventory's core ports.
 CORE_HOST_PORTS = {8080: "headscale", 9090: "headscale", 2586: "ntfy", 2019: "caddy"}
-CORE_PORT_VARS = ("gatus_port", "authelia_port", "lldap_ui_port")
+CORE_PORT_VARS = ("gatus_port", "authelia_port", "lldap_ui_port", "beszel_port")
 # A link adds a network to this core service in roles/stack/templates/compose.yml.j2.
 LINK_CORE_SERVICES = ("authelia", "lldap")
 # `ldap: true` gives service LDAP_SERVICE these LDAP_ENV names and the directory's CA at LDAP_CA_PATH (the tenant kit's

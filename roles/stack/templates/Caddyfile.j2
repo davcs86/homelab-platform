@@ -411,6 +411,30 @@
 		reverse_proxy 127.0.0.1:{{ authelia_port }}
 	}
 
+	# The hub's agent endpoint is tailnet-only (monitor.private) and PocketBase's admin UI and superuser API are never public.
+	@monitor_public host {{ monitor_public_hostname }}
+	handle @monitor_public {
+		rate_limit {
+			zone monitor_general {
+				key {remote_host}
+				window {{ ratelimit.general.window }}
+				events {{ ratelimit.general.events }}
+				ipv6_prefix 64
+			}
+		}
+		# PocketBase resolves a collection by name or id; the superusers id is fixed in its system migrations.
+		@monitor_hidden path /api/beszel/agent-connect /api/beszel/create-user /_ /_/* /api/collections/_superusers /api/collections/_superusers/* /api/collections/pbc_3142635823 /api/collections/pbc_3142635823/*
+		handle @monitor_hidden {
+			respond "Not Found" 404
+		}
+		handle {
+			reverse_proxy 127.0.0.1:{{ beszel_port }} {
+				header_up Cookie "^(\s*authelia_session=[^;]*(;\s*|$))+|;\s*authelia_session=[^;]*" ""
+				flush_interval -1
+			}
+		}
+	}
+
 {% for r in edge_tenant_model.routes if r.zone == 'public' %}
 {{ tenant_route(r) }}{% endfor %}
 {% for site in edge_sites if site.zone | default('') == 'public' %}
@@ -430,6 +454,20 @@
 	import tailnet_only
 
 	# Must stay between tailnet_only and deny_staging_vm: these routes are the only names here the staging VM may reach.
+	# Agents dial this one path over a WebSocket; Caddy sets no read/write timeout, keep it so.
+	@monitor_private host {{ monitor_private_hostname }}
+	handle @monitor_private {
+		@monitor_agent path /api/beszel/agent-connect
+		handle @monitor_agent {
+			reverse_proxy 127.0.0.1:{{ beszel_port }} {
+				flush_interval -1
+			}
+		}
+		handle {
+			respond "Not Found" 404
+		}
+	}
+
 {% for r in edge_tenant_model.routes if r.zone == 'private' and r.staging_vm == 'allow' %}
 {{ tenant_route(r) }}{% endfor %}
 	import deny_staging_vm

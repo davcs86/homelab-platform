@@ -1,0 +1,6 @@
+---
+- name: Restart beszel-agent
+  ansible.builtin.systemd_service:
+    name: beszel-agent
+    state: restarted
+  when: not ansible_check_mode

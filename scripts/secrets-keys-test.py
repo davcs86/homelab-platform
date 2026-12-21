@@ -100,11 +100,12 @@ class Extraction(unittest.TestCase):
     def test_tenant_keys_are_counted(self):
         example, fixtures = tenant_test_vars.EXAMPLE, tenant_test_vars.FIXTURES_DIR
         platform = ("public_zone: public.example.com\nprivate_zone: private.example.com\n"
-                    "gatus_port: 8081\nauthelia_port: 9091\nlldap_ui_port: 17170\n"
+                    "gatus_port: 8081\nauthelia_port: 9091\nlldap_ui_port: 17170\nbeszel_port: 8090\n"
                     "ratelimit: {login: {events: 5, window: 1m}, login_hourly: {events: 30, window: 1h}, mcp: {events: 120, window: 1m}}\n"
                     "authelia_public_hostname: auth.public.example.com\nheadscale_hostname: hs.example.com\n"
                     "status_private_hostname: status.private.example.com\nntfy_private_hostname: ntfy.private.example.com\n"
-                    "lldap_ui_private_hostname: lldap.private.example.com\nedge_sites: []\nedge_monitors: []\nauthelia_oidc_clients: []\nsso_groups: []\n"
+                    "lldap_ui_private_hostname: lldap.private.example.com\n"
+                    "monitor_public_hostname: monitor.public.example.com\nmonitor_private_hostname: monitor.private.example.com\nedge_sites: []\nedge_monitors: []\nauthelia_oidc_clients: []\nsso_groups: []\n"
                     "lldap_base_dn: dc=example,dc=test\nauthelia_ldap_bind_user: authelia\n")
         d = tree({f"{VARS}/platform.yml": platform,
                   f"{VARS}/tenant-versions.yml": instance.tenant_versions(example).read_text(),
@@ -189,6 +190,30 @@ class Repository(unittest.TestCase):
         self.assertEqual(missing, set(),
                          f"the core SOPS files lack {sorted(missing)}: run Actions -> init-secrets with fill_missing "
                          "(generated credentials) or add the operator value by hand; see the README beside the instance's SOPS files")
+
+    def test_the_edges_beszel_keys_are_read_and_held_and_other_hosts_fingerprints_are_not(self):
+        """The hub reads each push system's token it can load (home.sops.yaml's too; pve-1's node file is not in the example);
+        the edge agent its own pair."""
+        used, held = secret_keys.used_keys(), secret_keys.file_keys()
+        edge = {"beszel_hub_key", "beszel_user_password", "beszel_token_edge_01", "beszel_fingerprint_edge_01", "beszel_token_db_1"}
+        self.assertEqual({k for k in used if k.startswith("beszel_")}, edge)
+        self.assertLessEqual(edge, held)
+        # Held as init-secrets writes them: the hub's two and each push system's pair in the platform or home file.
+        v = yaml.safe_load((instance.vars_dir() / "main.yml").read_text())
+        where = core_secret_keys.beszel_keys(v, yaml.safe_load(instance.inventory_file().read_text()))
+        generated = set(core_secret_keys.BESZEL_FIXED_KEYS) | set(where["edge"]) | set(where["home"])
+        self.assertEqual({k for k in held if k.startswith("beszel_")}, generated)
+
+    def test_a_renamed_or_dropped_beszel_read_leaves_the_edges_key_unused(self):
+        systems = "beszel_systems:\n  - {name: edge-01, mode: push}\n"
+        hosts = "all:\n  children:\n    edge:\n      hosts:\n        edge-01: {}\n"
+        read = "t: \"{{ edge_secrets['beszel_%s_' ~ inventory_hostname | replace('-', '_')] }}\"\n"
+        def used(playbook):
+            d = tree({f"{VARS}/main.yml": systems, instance.inventory_file(Path()).as_posix(): hosts, "playbooks/site.yml": playbook})
+            return {k for k in secret_keys.used_keys(d, d) if k.endswith("edge_01")}
+        self.assertEqual(used(read % "token" + read % "fingerprint"), {"beszel_token_edge_01", "beszel_fingerprint_edge_01"})
+        self.assertEqual(used(read % "token" + read % "fingerprint_renamed"), {"beszel_token_edge_01"})
+        self.assertEqual(used("x: 1\n"), {"beszel_token_edge_01"})  # the hub still reads every push token
 
     def test_the_instance_reads_each_key_from_the_file_that_holds_it(self):
         """The cause of a failed deploy: sso_smtp read a tenant's keys from the platform's files."""

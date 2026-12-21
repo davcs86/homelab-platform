@@ -242,7 +242,7 @@ class Clients(unittest.TestCase):
 
     def test_every_client_group_is_declared_and_every_app_group_is_used(self):
         groups = V["sso_groups"] + V["edge_tenant_model"]["sso_groups"]
-        self.assertEqual(groups, ["sso_people", *(["app", "app-staging"] if tenant_test_vars.HOME else []), "ok", "ok-mcp"])
+        self.assertEqual(groups, ["sso_people", *(["app", "app-staging"] if tenant_test_vars.HOME else ["monitor"]), "ok", "ok-mcp"])
         apps = set(groups) - {"sso_people"}
         self.assertEqual({c["group"] for c in V["authelia_oidc_clients"] + V["edge_tenant_model"]["oidc_clients"]}, apps)
         self.assertEqual(set(OIDC["authorization_policies"]), apps)
@@ -846,6 +846,37 @@ class TenantModel(unittest.TestCase):
     def test_groups_on_an_inventory_client_is_ignored(self):  # the claim is a tenant manifest feature only
         asking = {**V, "authelia_oidc_clients": [{**c, "groups": True} for c in V["authelia_oidc_clients"]]}
         self.assertEqual(render(vars=asking), TEXT)
+
+    def test_web_client_with_two_redirect_uris(self):
+        """A web client may carry `redirect_uris`; each value is one list item, and a single `redirect_uri` renders as before."""
+        base = {"id": "multi", "kind": "web", "group": "ok", "key": "authelia_client_secret_ok_pbkdf2"}
+        uris = ["https://m.example/api/oauth2-redirect", "https://m.example/", '/{{ env "EDGE_SESSION_SECRET" }}']
+        text = render(FAKE_OK, {**V, "authelia_oidc_clients": [*V["authelia_oidc_clients"], {**base, "redirect_uris": uris}]})
+        parsed = {c["client_id"]: c for c in parse(text)["identity_providers"]["oidc"]["clients"]}
+        self.assertEqual(parsed["multi"]["redirect_uris"], uris)
+        self.assertEqual({k: v for k, v in parsed["multi"].items() if k != "redirect_uris"}, {
+            "client_id": "multi", "authorization_policy": "ok", "consent_mode": "explicit", "require_pkce": True,
+            "pkce_challenge_method": "S256", "public": False, "client_secret": FAKE_OK["authelia_client_secret_ok_pbkdf2"],
+            "token_endpoint_auth_method": "client_secret_basic", "scopes": ["openid", "profile", "email"],
+            "grant_types": ["authorization_code"], "claims_policy": "web"})
+        single = render(FAKE_OK, {**V, "authelia_oidc_clients": [*V["authelia_oidc_clients"], {**base, "redirect_uri": "https://m.example/cb"}]})
+        self.assertIn("        redirect_uris: [\"https://m.example/cb\"]\n", client_block(single, "multi"))
+        for cid in CLIENTS:  # every other client renders byte for byte as without it
+            self.assertEqual(client_block(text, cid), client_block(render(FAKE_OK), cid), cid)
+
+    def test_beszel_client_is_two_factor_for_monitor(self):
+        host = V["monitor_public_hostname"]
+        client = next(c for c in V["authelia_oidc_clients"] if c["id"] == "beszel")
+        self.assertEqual(client, {"id": "beszel", "kind": "web", "group": "monitor", "key": "authelia_client_secret_beszel_pbkdf2",
+                                  "redirect_uris": [f"https://{host}/api/oauth2-redirect", f"https://{host}/"]})
+        self.assertIn("monitor", V["sso_groups"])
+        self.assertEqual(OIDC["authorization_policies"]["monitor"],
+                         {"default_policy": "deny", "rules": [{"policy": "two_factor", "subject": "group:monitor"}]})
+        self.assertEqual(CLIENTS["beszel"], {
+            "client_id": "beszel", "authorization_policy": "monitor", "consent_mode": "explicit", "require_pkce": True,
+            "pkce_challenge_method": "S256", "public": False, "client_secret": fake_secrets()["authelia_client_secret_beszel_pbkdf2"],
+            "token_endpoint_auth_method": "client_secret_basic", "redirect_uris": client["redirect_uris"],
+            "scopes": ["openid", "profile", "email"], "grant_types": ["authorization_code"], "claims_policy": "web"})
 
     def test_an_mcp_client_may_name_its_own_redirect_uris(self):
         """Left out, the two Claude callbacks render as before; given, exactly the list, each value one item."""

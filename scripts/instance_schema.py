@@ -18,8 +18,11 @@ ROOT = Path(__file__).resolve().parent.parent
 def main():
     from jsonschema import Draft202012Validator
     v = tenant_model.load_vars(*instance.edge_vars_files())
-    found = sorted(f"{'.'.join(map(str, e.absolute_path)) or '(root)'}: {e.message if e.validator == 'required' else 'wrong type'}"
+    found = sorted(f"{'.'.join(map(str, e.absolute_path)) or '(root)'}: {e.message if e.validator == 'required' else e.schema.get('description', 'wrong type') if e.validator == 'not' else 'wrong type'}"
                    for e in Draft202012Validator(json.loads((ROOT / "schemas/instance.schema.json").read_text())).iter_errors(v))
+    names = [s.get("name") for s in v.get("beszel_systems", []) if isinstance(s, dict)]
+    if len(names) != len(set(names)):
+        found.append("beszel_systems: duplicate name")
     for line in found:
         print(line)
     print(f"schema: {len(v)} values checked; {len(found)} problems")

@@ -23,6 +23,7 @@ import string
 import subprocess
 import sys
 import tempfile
+import uuid
 from pathlib import Path
 
 import bcrypt
@@ -30,8 +31,8 @@ import yaml
 
 import instance
 import tenant_model
-from core_secret_keys import (DB_TLS_KEYS, LDAPS_KEYS, OPERATOR_KEYS, PGBACKREST_DB_KEYS, PGBACKREST_REPO_KEYS, PKI_KEYS,  # noqa: F401
-                              inventory_keys)
+from core_secret_keys import (BESZEL_FIXED_KEYS, DB_TLS_KEYS, LDAPS_KEYS, OPERATOR_KEYS, PGBACKREST_DB_KEYS, PGBACKREST_REPO_KEYS, PKI_KEYS,  # noqa: F401
+                              beszel_keys, inventory_keys)
 
 REQUIRED = ["DESEC_TOKEN", "HC_PING_URL", "ADMIN_CONSOLE_PASSWORD", "NTFY_ADMIN_PASSWORD"]
 
@@ -72,6 +73,22 @@ def rsa_private_key_pem() -> str:
     return run("openssl", "genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:2048").decode()
 
 
+def hub_private_key() -> str:
+    """The Beszel hub's OpenSSH ed25519 private key; it exists only in a 0700 directory removed at once."""
+    with tempfile.TemporaryDirectory() as d:
+        run("ssh-keygen", "-t", "ed25519", "-N", "", "-q", "-C", "", "-f", os.path.join(d, "k"))
+        return Path(d, "k").read_text()
+
+
+def public_line(private_key: str) -> str:
+    """`ssh-ed25519 AAAA...` of an OpenSSH private key (the value of `beszel_hub_public_key`)."""
+    with tempfile.TemporaryDirectory() as d:
+        fd = os.open(os.path.join(d, "k"), os.O_WRONLY | os.O_CREAT, 0o600)
+        with os.fdopen(fd, "w") as f:
+            f.write(private_key)
+        return run("ssh-keygen", "-y", "-f", os.path.join(d, "k")).decode().strip()
+
+
 # Plain credentials that can be added to an existing file without touching anything else; one per name in
 # core_secret_keys.CORE_GENERATED_KEYS, which the tenant model reads.
 CORE_GENERATED = {
@@ -85,6 +102,7 @@ CORE_GENERATED = {
         "authelia_ldap_bind_password", "lldap_jwt_secret", "lldap_key_seed", "lldap_admin_password")},
     "authelia_oidc_jwks_key": rsa_private_key_pem,
 }
+BESZEL_GENERATED = {"beszel_hub_key": hub_private_key, "beszel_user_password": lambda: token(40)}
 
 
 def token(length: int) -> str:
@@ -95,6 +113,9 @@ def key_sets(model: dict, vars: dict, hosts: dict) -> dict:
     """GENERATED, OIDC_CLIENT_KEYS and HAND_KEYS: the core's, the inventory's, the enabled features' and the tenant model's;
     TENANT_TLS_SETS: base key -> server name. HAND_KEYS are set with `sops set`: never written, not required, dropped by overwrite."""
     inv, generated, tls_sets = inventory_keys(vars, hosts), dict(CORE_GENERATED), {}
+    generated |= BESZEL_GENERATED  # a name in BESZEL_FIXED_KEYS (core_secret_keys.py)
+    for keys in inv["beszel"].values():
+        generated |= {k: (lambda: str(uuid.uuid4())) if k.startswith("beszel_token_") else (lambda: secrets.token_hex(24)) for k in keys}
     generated |= {k: lambda: secrets.token_urlsafe(32) for k in inv["db_workloads"]}
     generated |= {m["key"]: lambda: secrets.token_urlsafe(32) for m in vars["edge_monitors"] if m.get("kind") == "heartbeat"}
     if vars["pgbackrest_repo_enabled"]:  # the one key only the edge's Gatus reads
@@ -126,10 +147,13 @@ NODE_HEARTBEAT_FILE = "nodes/{site}/heartbeat.sops.yaml"  # also encrypted to pr
 SITE = re.compile(r"[a-z0-9][a-z0-9-]*")  # as schemas/instance.schema.json's edge_monitors[].site
 # A node's heartbeat token: in that node's own file.
 NODE_OWNED = {m["key"]: NODE_HEARTBEAT_FILE.format(site=m["site"]) for m in VARS["edge_monitors"] if m.get("kind") == "heartbeat" and "site" in m}
+BESZEL = beszel_keys(VARS, HOSTS)  # a push system's pair: the edge's in the platform file, a site's in its node file, the rest at home
+NODE_OWNED |= {k: NODE_HEARTBEAT_FILE.format(site=site) for k, site in BESZEL["node"].items()}
 # Where a core key lives, first match wins; every other one is the platform's. A tenant's keys are in its own file (TENANT_OWNED).
 OWNER_OF = {
     r"db_role_.*": HOME_FILE, r"db_tls_.*": HOME_FILE, r"app_gate_.*": HOME_FILE,
     r"gatus_heartbeat_(pve|db)_token": HOME_FILE,
+    **{re.escape(k): HOME_FILE for k in BESZEL["home"]},
 }
 
 
@@ -262,6 +286,8 @@ def fill_missing(path: str) -> None:
         print(f"moved {k} from {HOME_FILE} to {NODE_OWNED[k]}")
     if new:
         print(f"added {', '.join(new)} to {path}")
+    if "beszel_hub_key" in new:
+        print(f"set beszel_hub_public_key in the inventory to:\n{public_line(new['beszel_hub_key'])}")
 
 
 def pki(edge_host: str, client_cn: str) -> dict:
@@ -346,7 +372,8 @@ def pgbackrest_db_pki(ca_crt: str, ca_key: str) -> dict:
 
 
 def main() -> None:
-    bad = [str(m["site"]) for m in VARS["edge_monitors"] if "site" in m and not SITE.fullmatch(str(m["site"]))]
+    sites = [m["site"] for m in VARS["edge_monitors"] if "site" in m] + [s for s in BESZEL["node"].values()]
+    bad = [str(x) for x in sites if not SITE.fullmatch(str(x))]
     if bad:
         sys.exit(f"edge_monitors: a heartbeat's site names a directory under secrets/nodes/; not one: {', '.join(bad)}")
     if len(sys.argv) == 3 and sys.argv[1] == "--fill-missing":
@@ -379,6 +406,7 @@ def main() -> None:
              *sorted(set(NODE_OWNED.values()))]  # constants, never read from a secret
     counts = [f"{n} {len(parts[n])}" for n in names if n in parts]
     print(f"wrote {out} ({len(doc)} keys: " + ", ".join(counts) + ")")
+    print(f"set beszel_hub_public_key in the inventory to:\n{public_line(doc['beszel_hub_key'])}")
 
 
 if __name__ == "__main__":

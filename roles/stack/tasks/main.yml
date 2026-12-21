@@ -15,6 +15,7 @@
     - {path: "{{ edge_root }}/authelia/config", mode: "0755"}
     - {path: "{{ edge_root }}/authelia/config/certs", mode: "0755"}
     - {path: "{{ edge_root }}/lldap", mode: "0750"}
+    - {path: "{{ edge_root }}/beszel", mode: "0750"}
     - {path: /var/log/caddy, mode: "0750"}
   loop_control:
     label: "{{ item.path }}"
@@ -270,6 +271,72 @@
   loop: ["{{ edge_root }}/lldap/ldaps", "{{ edge_root }}/lldap/ldaps.applied.sha256"]
   when: edge_tenant_model.ldaps is none
 
+# ---------- Beszel hub ----------
+# Optional in the schema: the key exists only once init-secrets has printed its public line.
+- name: The inventory holds the Beszel hub's public key
+  ansible.builtin.assert:
+    that:
+      - beszel_hub_public_key is defined
+    fail_msg: >-
+      beszel_hub_public_key is not set: commit the public line init-secrets printed as beszel_hub_public_key
+      in the instance's group_vars (or `ssh-keygen -y` of platform.sops.yaml's beszel_hub_key)
+    quiet: true
+
+# The key only on stdin: argv reaches the process list and sudo's log.
+- name: Public half of the Beszel hub key
+  ansible.builtin.command:
+    argv: [ssh-keygen, -y, -f, /dev/stdin]
+    stdin: "{{ edge_secrets.beszel_hub_key }}"
+  register: _beszel_hub_public
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  no_log: true
+  delegate_to: localhost
+  become: false
+
+- name: The Beszel hub key is the inventory's public key
+  ansible.builtin.assert:
+    that:
+      - _beszel_hub_public.rc == 0
+      - _beszel_hub_public.stdout.split()[:2] == beszel_hub_public_key.split()[:2]
+    fail_msg: >-
+      platform.sops.yaml: beszel_hub_key is not an OpenSSH private key whose public half is beszel_hub_public_key;
+      set beszel_hub_public_key to the public line init-secrets printed (or `ssh-keygen -y` of the key) and commit it
+    quiet: true
+
+# Not hidden: quiet prints fail_msg, which names the key, never its value.
+- name: The Beszel owner password fits a single-quoted env line
+  ansible.builtin.assert:
+    that:
+      - edge_secrets.beszel_user_password is defined
+      - edge_secrets.beszel_user_password is string
+      - edge_secrets.beszel_user_password | length > 0
+      - "\"'\" not in edge_secrets.beszel_user_password"
+      - "'\\\\' not in edge_secrets.beszel_user_password"
+      - "'\\r' not in edge_secrets.beszel_user_password"
+      - "'\\n' not in edge_secrets.beszel_user_password"
+    fail_msg: "platform.sops.yaml: beszel_user_password is missing, empty, or holds a quote, backslash or line break"
+    quiet: true
+
+# The setup step names clientId 'beszel' and its secret authelia_client_secret_beszel: Authelia must serve that client.
+- name: The Beszel OIDC client is registered with a group
+  ansible.builtin.assert:
+    that:
+      - authelia_oidc_clients | selectattr('id', 'equalto', 'beszel') | list | length == 1
+      - authelia_oidc_clients | selectattr('id', 'equalto', 'beszel') | map(attribute='group', default='') | select | list | length == 1
+    fail_msg: >-
+      authelia_oidc_clients needs exactly one client with id: beszel and a group (the monitor group, e.g. group: monitor),
+      kind: web and redirect_uris for monitor_public_hostname, as the example instance shows
+    quiet: true
+
+- name: Beszel environment
+  ansible.builtin.template:
+    src: beszel.env.j2
+    dest: "{{ edge_root }}/beszel/beszel.env"
+    mode: "0600"
+  no_log: true
+
 - name: Compose file
   ansible.builtin.template:
     src: compose.yml.j2
@@ -387,6 +454,35 @@
     group: "10001"
     mode: "0700"
   loop: [authelia-data, lldap-data]
+
+# The hub reads id_ed25519 and config.yml from its data directory, the volume; it runs as uid 10001 on a read-only root.
+- name: Create the Beszel container and its volume
+  ansible.builtin.command: docker compose -f {{ edge_root }}/compose.yml create --no-recreate beszel
+  changed_when: true
+  when: not ansible_check_mode
+
+- name: "Would run: Create the Beszel container and its volume"
+  ansible.builtin.debug:
+    msg: "would run: docker compose -f {{ edge_root }}/compose.yml create --no-recreate beszel"
+  when: ansible_check_mode
+  changed_when: true
+
+- name: Beszel's volume belongs to uid 10001
+  ansible.builtin.file:
+    path: /var/lib/docker/volumes/edge_beszel-data/_data
+    state: directory
+    owner: "10001"
+    group: "10001"
+    mode: "0700"
+
+- name: Beszel hub key
+  ansible.builtin.copy:
+    dest: /var/lib/docker/volumes/edge_beszel-data/_data/id_ed25519
+    content: "{{ edge_secrets.beszel_hub_key }}"
+    owner: "10001"
+    group: "10001"
+    mode: "0600"
+  no_log: true
 
 - name: PyYAML for the SSO sync (pinned)
   ansible.builtin.apt:
@@ -575,6 +671,185 @@
         dest: "{{ edge_root }}/lldap/ldaps.applied.sha256"
         content: "{{ _ldaps_hash.stdout_lines[0] }}\n"
         mode: "0644"
+
+# ---------- Beszel systems ----------
+# After the stack starts: a first or rebuilt edge has no headscale before, and its systems would wait for a second deploy.
+- name: Headscale nodes, for the Beszel pull systems
+  ansible.builtin.command: "docker compose -f {{ edge_root }}/compose.yml exec -T headscale headscale nodes list -o json"
+  register: _hs_nodes_beszel
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+# An unread node list is not a missing peer: config.yml is then left as it is, or the hub would delete their history.
+- name: Did headscale list its nodes for Beszel
+  ansible.builtin.set_fact:
+    _beszel_nodes_read: "{{ _hs_nodes_beszel.rc == 0 and _hs_nodes_beszel.stdout | trim is match('(?s)^\\[.*\\]$') }}"
+
+- name: Say why the Beszel systems are left as they are
+  ansible.builtin.debug:
+    msg: >-
+      headscale did not list its nodes (not healthy, or the query failed): the hub keeps its current systems
+      until deploy runs again with headscale up
+  when: not _beszel_nodes_read and _beszel_pull | length > 0
+  vars:
+    _beszel_pull: "{{ beszel_systems | selectattr('mode', 'equalto', 'pull') | list }}"
+
+- name: No Beszel pull system resolved yet
+  ansible.builtin.set_fact:
+    beszel_pull_addresses: {}
+
+# A pull system's name is its headscale given_name.
+- name: Tailnet addresses of the Beszel pull systems
+  ansible.builtin.set_fact:
+    beszel_pull_addresses: "{{ beszel_pull_addresses | combine({item: _ipv4[0]} if _ipv4 else {}) }}"
+  vars:
+    _ipv4: >-
+      {{ (_hs_nodes_beszel.stdout | from_json | selectattr('given_name', 'equalto', item) | map(attribute='ip_addresses')
+          | first | default([])) | select('match', '^[0-9]+([.][0-9]+){3}$') | list }}
+  loop: "{{ beszel_systems | selectattr('mode', 'equalto', 'pull') | map(attribute='name') | list }}"
+  when: _beszel_nodes_read
+
+- name: Say why Beszel cannot watch a pull system yet
+  ansible.builtin.debug:
+    msg: >-
+      {{ item }} is not a registered tailnet node: the hub leaves it out of its systems until it joins and deploy runs again
+  loop: "{{ beszel_systems | selectattr('mode', 'equalto', 'pull') | map(attribute='name') | reject('in', beszel_pull_addresses) | list }}"
+  when: _beszel_nodes_read
+
+# Prints a system's name only. A site's token is in nodes/<site>/heartbeat.sops.yaml, loaded only when the instance holds it.
+- name: Say why Beszel lists a push system without its token
+  ansible.builtin.debug:
+    msg: >-
+      {{ item }}: no SOPS file this deploy loaded holds its token: the hub lists it without a token (an existing system
+      keeps its token and history; a new one stays pending) until init-secrets (fill-missing) adds it and deploy runs again
+  loop: "{{ beszel_systems | selectattr('mode', 'equalto', 'push') | map(attribute='name') | list }}"
+  when: ('beszel_token_' ~ item | replace('-', '_')) not in edge_secrets
+
+- name: Beszel systems
+  ansible.builtin.template:
+    src: beszel-config.yml.j2
+    dest: /var/lib/docker/volumes/edge_beszel-data/_data/config.yml
+    owner: "10001"
+    group: "10001"
+    mode: "0600"
+  no_log: true
+  when: _beszel_nodes_read or beszel_systems | selectattr('mode', 'equalto', 'pull') | list | length == 0
+
+# The hub reads both files at start only: the same hash-compare restart as Authelia's configuration, never a handler.
+- name: Beszel key and systems, on disk and as applied
+  ansible.builtin.shell: |
+    set -o pipefail
+    { cat /var/lib/docker/volumes/edge_beszel-data/_data/id_ed25519 /var/lib/docker/volumes/edge_beszel-data/_data/config.yml \
+      2>/dev/null || true; } | sha256sum | cut -d' ' -f1
+    cat {{ edge_root }}/beszel/config.applied.sha256 2>/dev/null || echo none
+  args:
+    executable: /bin/bash
+  register: _beszel_hash
+  changed_when: false
+  check_mode: false
+
+- name: Restart Beszel on a key or systems change
+  when: _beszel_hash.stdout_lines[0] != _beszel_hash.stdout_lines[1]
+  block:
+    - name: Restart Beszel
+      ansible.builtin.command: docker compose -f {{ edge_root }}/compose.yml restart beszel
+      changed_when: true
+      when: not ansible_check_mode
+
+    - name: "Would run: Restart Beszel"
+      ansible.builtin.debug:
+        msg: "would run: docker compose -f {{ edge_root }}/compose.yml restart beszel"
+      when: ansible_check_mode
+      changed_when: true
+
+    - name: Beszel answers after the restart  # noqa: command-instead-of-module
+      ansible.builtin.command: curl -fsS --max-time 5 http://127.0.0.1:{{ beszel_port }}/api/health
+      register: _beszel_health
+      until: _beszel_health.rc == 0
+      retries: 30
+      delay: 2
+      changed_when: false
+      when: not ansible_check_mode
+
+    - name: Record the applied Beszel key and systems
+      ansible.builtin.copy:
+        dest: "{{ edge_root }}/beszel/config.applied.sha256"
+        content: "{{ _beszel_hash.stdout_lines[0] }}\n"
+        mode: "0644"
+
+- name: Beszel setup script
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/../scripts/beszel_setup.py"
+    dest: /usr/local/sbin/edge-beszel-setup
+    owner: root
+    group: root
+    mode: "0700"
+
+# Its stdout is the owner's sub: never shown. rc 3: no sub yet (no SSO login so far).
+- name: The Beszel owner's SSO subject
+  ansible.builtin.command:
+    argv: [python3, /usr/local/sbin/edge-sso-sync, sub, --user, "{{ beszel_owner }}", --lldap-url, "http://127.0.0.1:{{ lldap_ui_port }}"]
+    stdin: "{{ {'admin_password': edge_secrets.lldap_admin_password} | to_json }}"
+  register: _beszel_owner_sub
+  changed_when: false
+  failed_when: false
+  no_log: true
+  when: not ansible_check_mode
+
+- name: "Would run: The Beszel owner's SSO subject"
+  ansible.builtin.debug:
+    msg: "would run: edge-sso-sync sub (the Beszel owner's sso-sub, hidden)"
+  when: ansible_check_mode
+  changed_when: true
+
+# stderr only: stdout is the sub.
+- name: Beszel owner subject summary
+  ansible.builtin.debug:
+    msg: "{{ _beszel_owner_sub.stderr_lines | default([]) }}"
+
+- name: Stop on a failed Beszel owner subject read
+  ansible.builtin.fail:
+    msg: "sso_sync.py sub exited {{ _beszel_owner_sub.rc | default('without running') }}: see the summary above"
+  when: _beszel_owner_sub.rc | default(1) not in [0, 3] and not ansible_check_mode
+
+- name: Beszel's OIDC provider and the owner's subject link
+  ansible.builtin.command:
+    argv: [python3, /usr/local/sbin/edge-beszel-setup]
+    stdin: >-
+      {{ {'url': 'http://127.0.0.1:' ~ beszel_port, 'superuser_email': beszel_owner ~ '@monitor.invalid',
+          'superuser_password': edge_secrets.beszel_user_password,
+          'provider': {'clientId': 'beszel', 'clientSecret': edge_secrets.authelia_client_secret_beszel,
+                       'authURL': 'https://' ~ authelia_public_hostname ~ '/api/oidc/authorization',
+                       'tokenURL': 'https://' ~ authelia_public_hostname ~ '/api/oidc/token',
+                       'userInfoURL': 'https://' ~ authelia_public_hostname ~ '/api/oidc/userinfo', 'displayName': 'SSO'},
+          'owner_email': beszel_owner ~ '@monitor.invalid',
+          'owner_sub': (_beszel_owner_sub.stdout | trim) if _beszel_owner_sub.rc == 0 else none} | to_json }}
+  register: _beszel_setup
+  changed_when: _beszel_setup.rc | default(1) in [0, 3] and _beszel_setup.stdout is search('updated|created|deleted [1-9]')
+  failed_when: false
+  no_log: true
+  when: not ansible_check_mode
+
+- name: "Would run: Beszel's OIDC provider and the owner's subject link"
+  ansible.builtin.debug:
+    msg: "would run: edge-beszel-setup (the users collection's OIDC provider, the owner's one identity link)"
+  when: ansible_check_mode
+  changed_when: true
+
+- name: Beszel setup summary
+  ansible.builtin.debug:
+    msg: "{{ _beszel_setup.stdout_lines | default([]) + _beszel_setup.stderr_lines | default([]) }}"
+
+- name: Stop on a failed Beszel setup
+  ansible.builtin.fail:
+    msg: "beszel_setup.py exited {{ _beszel_setup.rc | default('without running') }}: see the summary above"
+  when: _beszel_setup.rc | default(1) not in [0, 3] and not ansible_check_mode
+
+- name: Say why nobody can log in to Beszel yet
+  ansible.builtin.debug:
+    msg: "no SSO subject for the Beszel owner yet: log in to any SSO app once, then deploy again"
+  when: _beszel_setup.rc | default(0) == 3
 
 - name: Does the running Caddy read the Caddyfile on disk?
   ansible.builtin.shell: |

@@ -53,6 +53,9 @@ READ_ONLY = {
     (R("stack"), "Images of the existing SSO containers"): "docker ps and docker inspect",
     (R("stack"), "Authelia configuration, on disk and as applied"): "cat and sha256sum",
     (R("stack"), "LDAPS certificate, on disk and as applied"): "cat and sha256sum",
+    (R("stack"), "Public half of the Beszel hub key"): "on the controller: ssh-keygen -y prints the public key",
+    (R("stack"), "Headscale nodes, for the Beszel pull systems"): "headscale nodes list",
+    (R("stack"), "Beszel key and systems, on disk and as applied"): "cat and sha256sum",
     (R("stack"), "Does the running Caddy read the Caddyfile on disk?"): "sha256sum inside and outside the container",
     (R("stack"), "Headscale users"): "headscale users list",
     (R("stack"), "Probe the certificates"): "tls-check.py: TLS handshakes only",
@@ -82,6 +85,10 @@ MUTATING = {
     (R("stack"), "Ensure lldap's SSO groups, its sso-sub attribute and Authelia's bind account"),
     (R("stack"), "Reconcile each sub between Authelia and lldap"),
     (R("stack"), "Restart Authelia"),
+    (R("stack"), "Create the Beszel container and its volume"),
+    (R("stack"), "Restart Beszel"),
+    (R("stack"), "The Beszel owner's SSO subject"),  # reads only, but the installed script may predate `sub`
+    (R("stack"), "Beszel's OIDC provider and the owner's subject link"),
     (R("stack"), "Restart Caddy"),
     (R("stack"), "Create missing headscale users"),
     (R("stack"), "Restart Caddy to restart issuance"),
@@ -96,6 +103,7 @@ MUTATING = {
 # Read-only checks of a restart that check mode skips: skipped with it, no debug of their own.
 AFTER_A_SKIPPED_RESTART = {
     (R("stack"), "Authelia answers after the restart"),
+    (R("stack"), "Beszel answers after the restart"),
     (R("stack"), "Caddy now reads the Caddyfile on disk"),
     ("roles/tenant/tasks/tenant.yml", "The restarted service is up and healthy"),
 }
@@ -104,7 +112,8 @@ CREATES = {(R("base"), "Swapfile"): "creates: /swapfile", (R("backup"), "Restore
 # Modules that read a result check mode leaves empty: skipped with what they depend on.
 DEPENDENT_MODULES = {(R("deploy_key"), "Encrypt into the instance (recipients come from its .sops.yaml)")}
 # A failed run's guard on a result check mode leaves empty: the guard is skipped with the run.
-GUARDS = {(R("stack"), "Stop on a failed lldap ensure"), (R("stack"), "Stop on a failed sub reconcile")}
+GUARDS = {(R("stack"), "Stop on a failed lldap ensure"), (R("stack"), "Stop on a failed sub reconcile"),
+          (R("stack"), "Stop on a failed Beszel owner subject read"), (R("stack"), "Stop on a failed Beszel setup")}
 
 
 def walk(tasks):

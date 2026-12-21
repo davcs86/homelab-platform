@@ -43,11 +43,11 @@ python3 "$repo_root/scripts/tenant_test_vars.py" --out "$work/model.json"
   -e caddy_test_mode=true -e app_tailnet_host=127.0.0.1 -e staging_tailnet_host=127.0.0.1 \
   -e "{\"staging_vm_ips\": [\"$staging_vm_ip\"]}" -e "@$work/model.json" >/dev/null)
 
-host_lines=('hs_host={{ headscale_hostname }}' 'mcp_host=ok-mcp.{{ public_zone }}' 'files_host=files.{{ private_zone }}' 'stpriv_host={{ status_private_hostname }}' 'ntpriv_host={{ ntfy_private_hostname }}' 'hooks_host=hooks.{{ private_zone }}' 'llpriv_host={{ lldap_ui_private_hostname }}' 'auth_host={{ authelia_public_hostname }}' 'ok_host=ok.{{ public_zone }}')
+host_lines=('hs_host={{ headscale_hostname }}' 'mcp_host=ok-mcp.{{ public_zone }}' 'files_host=files.{{ private_zone }}' 'stpriv_host={{ status_private_hostname }}' 'ntpriv_host={{ ntfy_private_hostname }}' 'hooks_host=hooks.{{ private_zone }}' 'llpriv_host={{ lldap_ui_private_hostname }}' 'mon_pub_host={{ monitor_public_hostname }}' 'mon_priv_host={{ monitor_private_hostname }}' 'auth_host={{ authelia_public_hostname }}' 'ok_host=ok.{{ public_zone }}')
 if ((home)); then host_lines+=('app_host={{ public_app_hostname }}' 'staging_host={{ staging_public_hostname }}'); fi
 printf '%s\n' "${host_lines[@]}" >"$work/hosts.j2"
 (cd "$repo_root" && ansible localhost -c local -m ansible.builtin.template -a "src=$work/hosts.j2 dest=$work/hosts.env" >/dev/null)
-app_host="" hs_host="" staging_host="" mcp_host="" files_host="" stpriv_host="" ntpriv_host="" hooks_host="" llpriv_host="" auth_host="" ok_host=""
+app_host="" hs_host="" staging_host="" mcp_host="" files_host="" stpriv_host="" ntpriv_host="" hooks_host="" llpriv_host="" mon_pub_host="" mon_priv_host="" auth_host="" ok_host=""
 # shellcheck disable=SC1091
 . "$work/hosts.env"
 
@@ -80,7 +80,7 @@ class H(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a): pass
 http.server.ThreadingHTTPServer(("127.0.0.1", port), H).serve_forever()
 EOF
-for spec in ui:3000 agent:9000 headscale:8080 mcp:9300 ingest:9301 files-api:9302 lldap:17170 authelia:9091 gatus:8081 ntfy:2586 ok-ui:9312; do
+for spec in ui:3000 agent:9000 headscale:8080 mcp:9300 ingest:9301 files-api:9302 lldap:17170 authelia:9091 gatus:8081 ntfy:2586 beszel:8090 ok-ui:9312; do
   python3 "$work/mock.py" "${spec%%:*}" "${spec##*:}" & pids+=($!)
   if [[ "$spec" == ok-ui:* ]]; then ok_pid=$!; fi
   if [[ "$spec" == authelia:* ]]; then auth_pid=$!; fi
@@ -298,6 +298,29 @@ expect "private ntfy aborts publicly"          "000"                            
 expect "private ntfy from the tailnet"         "200 ntfy GET /v1/health"          "$(req "$ntpriv_host" --interface "$tailnet_ip" "$n/v1/health")"
 expect "private ntfy keeps the query upstream" "200 ntfy GET /example-alerts/json?poll=1&auth=canarycredential" "$(req "$ntpriv_host" --interface "$tailnet_ip" "$n/example-alerts/json?poll=1&auth=canarycredential")"
 expect "staging VM denied on the private ntfy" "000"                              "$(req "$ntpriv_host" --interface "$staging_vm_ip" "$n/v1/health")"
+# Beszel hub: the UI under *.public (agent endpoint and PocketBase admin hidden); only the agent endpoint under *.private.
+b="https://$mon_pub_host"
+expect "monitor public UI"                     "200 beszel GET /"                 "$(req "$mon_pub_host" "$b/")"
+expect "monitor public API reaches the hub"    "200 beszel GET /api/collections/users/auth-methods" "$(req "$mon_pub_host" "$b/api/collections/users/auth-methods")"
+expect "monitor public agent endpoint is 404"  "404"                              "$(req "$mon_pub_host" "$b/api/beszel/agent-connect")"
+expect "monitor public strips the portal session cookie" "200 beszel cookie=[a=1]" \
+  "$(ck "$mon_pub_host" -H 'X-Echo-Headers: 1' -H 'Cookie: authelia_session=secret; a=1' "$b/")"
+expect "monitor public superuser id login is 404" "404"                         "$(req "$mon_pub_host" -X POST -d '{}' "$b/api/collections/pbc_3142635823/auth-with-password")"
+expect "monitor public superuser id auth-methods is 404" "404"                   "$(req "$mon_pub_host" "$b/api/collections/pbc_3142635823/auth-methods")"
+expect "monitor public superuser id, mixed case, is 404" "404"                   "$(req "$mon_pub_host" -X POST -d '{}' "$b/api/collections/PBC_3142635823/Auth-With-Password")"
+expect "monitor public superuser id bare is 404" "404"                           "$(req "$mon_pub_host" "$b/api/collections/pbc_3142635823")"
+expect "monitor public create-user is 404"     "404"                              "$(req "$mon_pub_host" -X POST -d '{}' "$b/api/beszel/create-user")"
+expect "monitor public admin UI /_/ is 404"    "404"                              "$(req "$mon_pub_host" "$b/_/")"
+expect "monitor public admin UI /_/x is 404"   "404"                              "$(req "$mon_pub_host" "$b/_/x")"
+expect "monitor public superuser auth is 404"  "404"                              "$(req "$mon_pub_host" -X POST -d '{}' "$b/api/collections/_superusers/auth-with-password")"
+expect "monitor public superuser collection bare is 404" "404"                   "$(req "$mon_pub_host" "$b/api/collections/_superusers")"
+bp="https://$mon_priv_host"
+expect "monitor private agent endpoint from the tailnet" "200 beszel GET /api/beszel/agent-connect" "$(req "$mon_priv_host" --interface "$tailnet_ip" "$bp/api/beszel/agent-connect")"
+expect "monitor private agent endpoint from the staging VM" "200 beszel GET /api/beszel/agent-connect" "$(req "$mon_priv_host" --interface "$staging_vm_ip" "$bp/api/beszel/agent-connect")"
+expect "monitor private root is 404"           "404"                              "$(req "$mon_priv_host" --interface "$tailnet_ip" "$bp/")"
+expect "monitor private UI path is 404"        "404"                              "$(req "$mon_priv_host" --interface "$tailnet_ip" "$bp/api/collections/users/auth-methods")"
+expect "monitor private agent endpoint aborts publicly" "000"                     "$(req "$mon_priv_host" "$bp/api/beszel/agent-connect")"
+expect "staging VM still denied on another private name" "000"                    "$(req "$stpriv_host" --interface "$staging_vm_ip" "$t/")"
 # Caddy matches hosts case-insensitively but picks a per-host logger by exact name: the whole zone must redact.
 mixed="L${llpriv_host#l}"
 expect "private zone, mixed-case host"        "200 lldap GET /messages?recipient=canary@example.test" \

@@ -20,6 +20,9 @@
     "backup_local_retention_days",
     "backup_remote_enabled",
     "backup_schedule",
+    "beszel_owner",
+    "beszel_port",
+    "beszel_systems",
     "body_limits",
     "deploy_ssh_public_key",
     "deploy_user",
@@ -47,6 +50,8 @@
     "lldap_ui_port",
     "lldap_ui_private_hostname",
     "magicdns_base_domain",
+    "monitor_private_hostname",
+    "monitor_public_hostname",
     "ntfy_admin_user",
     "ntfy_alert_topic",
     "ntfy_private_hostname",
@@ -116,6 +121,64 @@
     "backup_schedule": {
       "type": "string"
     },
+    "beszel_hub_public_key": {
+      "type": "string",
+      "pattern": "^ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI[A-P][A-Za-z0-9+/]{42}( [^\\s]+)?$"
+    },
+    "beszel_owner": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[a-z0-9][a-z0-9_-]*(\\.[a-z0-9_-]+)*$"
+    },
+    "beszel_port": {
+      "type": "integer"
+    },
+    "beszel_systems": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": [
+          "name",
+          "mode"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9-]*$"
+          },
+          "mode": {
+            "enum": [
+              "push",
+              "pull"
+            ]
+          },
+          "site": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9-]*$"
+          }
+        },
+        "if": {
+          "properties": {
+            "mode": {
+              "const": "pull"
+            }
+          },
+          "required": [
+            "mode"
+          ]
+        },
+        "then": {
+          "not": {
+            "required": [
+              "site"
+            ]
+          },
+          "description": "pull system has no site"
+        }
+      }
+    },
     "body_limits": {
       "type": "object"
     },
@@ -152,6 +215,10 @@
     "domain": {
       "type": "string"
     },
+    "edge_derp_region_name": {
+      "type": "string",
+      "minLength": 1
+    },
     "edge_monitors": {
       "type": "array",
       "items": {
@@ -165,10 +232,6 @@
     },
     "edge_root": {
       "type": "string"
-    },
-    "edge_derp_region_name": {
-      "type": "string",
-      "minLength": 1
     },
     "edge_sites": {
       "type": "array"
@@ -207,6 +270,12 @@
       "type": "string"
     },
     "magicdns_base_domain": {
+      "type": "string"
+    },
+    "monitor_private_hostname": {
+      "type": "string"
+    },
+    "monitor_public_hostname": {
       "type": "string"
     },
     "ntfy_admin_user": {

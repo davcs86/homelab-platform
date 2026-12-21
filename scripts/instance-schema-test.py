@@ -50,7 +50,18 @@ class InstanceSchema(unittest.TestCase):
 
     def test_the_example_sets_every_required_value(self):
         self.assertEqual(self.check()[0], 0)
-        self.assertEqual(set(SCHEMA["required"]), set(yaml.safe_load(self.main.read_text())))
+        # The hub's public key exists only once init-secrets has printed it: optional, its shape checked when set.
+        self.assertEqual(set(SCHEMA["required"]) | {"beszel_hub_public_key"}, set(yaml.safe_load(self.main.read_text())))
+        self.assertNotIn("beszel_hub_public_key", SCHEMA["required"])
+
+    def test_an_instance_without_the_hubs_public_key_yet_is_valid(self):
+        self.edit(lambda d: d.pop("beszel_hub_public_key"))
+        rc, out = self.check()
+        self.assertEqual(rc, 0, out)
+        r = subprocess.run([sys.executable, "-c", "import init_secrets, secret_keys; secret_keys.used_keys()"], capture_output=True,
+                           text=True, env=child_env({"PLATFORM_INSTANCE_DIR": str(self.inst), "PYTHONPATH": str(ROOT / "scripts")}),
+                           timeout=120, cwd=ROOT)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
     def test_a_missing_value_is_named(self):
         self.edit(lambda d: d.pop("do_region"))
@@ -76,6 +87,63 @@ class InstanceSchema(unittest.TestCase):
         self.assertIn("edge_monitors.0.site", out)
         self.assertNotIn("CANARY", out)
 
+    def test_beszel_systems_valid(self):
+        self.assertEqual(self.check()[0], 0, self.check()[1])
+        doc = yaml.safe_load(self.main.read_text())
+        self.assertEqual({"push", "pull"}, {s["mode"] for s in doc["beszel_systems"]})
+        self.assertIn("edge-01", [s["name"] for s in doc["beszel_systems"]])
+
+    def test_beszel_duplicate_name_refused(self):
+        self.edit(lambda d: d["beszel_systems"].append({"name": d["beszel_systems"][0]["name"], "mode": "pull"}))
+        rc, out = self.check()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("beszel_systems: duplicate name", out)
+
+    def test_beszel_mode_must_be_push_or_pull(self):
+        self.edit(lambda d: d["beszel_systems"][0].update(mode="CANARY"))
+        rc, out = self.check()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("beszel_systems.0.mode", out)
+        self.assertNotIn("CANARY", out)
+
+    def test_beszel_pull_system_has_no_site(self):
+        self.edit(lambda d: next(s for s in d["beszel_systems"] if s["mode"] == "pull").update(site="pve-1"))
+        rc, out = self.check()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("beszel_systems.", out)
+        self.assertIn("pull system", out)
+
+    def test_beszel_hub_public_key_is_ssh_ed25519(self):
+        self.edit(lambda d: d.update(beszel_hub_public_key="ssh-rsa AAAACANARY"))
+        rc, out = self.check()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("beszel_hub_public_key", out)
+        self.assertNotIn("CANARY", out)
+
+    def test_beszel_hub_public_key_must_be_a_whole_ed25519_key(self):
+        good = yaml.safe_load(self.main.read_text())["beszel_hub_public_key"]
+        for bad in (good[:-1], good + "A", good[:-5] + "!!!!!", good.replace("AAAAC3NzaC1lZDI1NTE5", "AAAAC3NzaC1lZDI1NTE4")):
+            with self.subTest(len(bad)):
+                self.edit(lambda d, b=bad: d.update(beszel_hub_public_key=b))
+                rc, out = self.check()
+                self.assertEqual(rc, 1, out)
+                self.assertIn("beszel_hub_public_key", out)
+        self.edit(lambda d: d.update(beszel_hub_public_key=good + " hub"))
+        self.assertEqual(self.check()[0], 0)
+
+
+    def test_beszel_owner_is_an_lldap_user_id(self):
+        """The owner is an lldap user id and the local part of <owner>@monitor.invalid, the hub's superuser email."""
+        for good in ("ops_admin", "ops.admin", "o-1"):
+            with self.subTest(good):
+                self.edit(lambda d, g=good: d.update(beszel_owner=g))
+                self.assertEqual(self.check()[0], 0, self.check()[1])
+        for bad in ("ops admin", "ops@admin", "Ops", ".ops", "ops.", "ops..admin", "-ops", ""):
+            with self.subTest(bad):
+                self.edit(lambda d, b=bad: d.update(beszel_owner=b))
+                rc, out = self.check()
+                self.assertEqual(rc, 1, out)
+                self.assertIn("beszel_owner", out)
 
 class NodeRules(unittest.TestCase):
     def setUp(self):

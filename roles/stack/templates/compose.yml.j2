@@ -137,6 +137,23 @@ services:
       timeout: 5s
       retries: 3
 
+  beszel:
+    <<: *hardening
+    image: {{ beszel_hub_image }}
+    # Host networking: SSH to the pull systems' agents on the tailnet (SSH mode breaks behind a dropped FORWARD chain).
+    network_mode: host
+    command: ["serve", "--http", "127.0.0.1:{{ beszel_port }}"]
+    user: "10001:10001"
+    read_only: true
+    env_file: [./beszel/beszel.env]
+    volumes:
+      - beszel-data:/beszel_data
+    healthcheck:
+      test: ["CMD", "/beszel", "health", "--url", "http://127.0.0.1:{{ beszel_port }}"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
 networks:
   authelia: {}
   # Links: only the core service and the tenant service that provides it join; tenants name it edge_<link>, external.
@@ -155,3 +172,4 @@ volumes:
   ntfy-data:
   authelia-data:
   lldap-data:
+  beszel-data:

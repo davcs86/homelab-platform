@@ -120,7 +120,11 @@ identity_providers:
         public: false
         client_secret: '{{ edge_secrets[client.key] }}'
         token_endpoint_auth_method: client_secret_basic
+{% if client.redirect_uris is defined %}
+        redirect_uris: {{ client.redirect_uris | to_json | replace('{', '\\u007b') }}
+{% else %}
         redirect_uris: [{{ client.redirect_uri | to_json | replace('{', '\\u007b') }}]
+{% endif %}
         scopes: [openid, profile, email{{ ', groups' if groups else '' }}]
         grant_types: [authorization_code]
         claims_policy: web{{ '_groups' if groups else '' }}

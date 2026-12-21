@@ -852,7 +852,7 @@ case "$*" in *stuck*) echo "Error: stuck" >&2; exit 1;; esac
         self.assertTrue((self.edge / "tenants/gone/compose.yml").exists())
 
 
-JINJA = "{{ 7*6 }} {% if true %}yes{% endif %} {# c #}"
+JINJA = "{{ 7919 * 7907 }} {% if true %}yes{% endif %} {# c #}"
 PLANT = '''import copy
 
 
@@ -919,12 +919,12 @@ class ManifestValuesAreNeverJinja(unittest.TestCase):
                          "ANSIBLE_COLLECTIONS_PATH": str(ROOT / "collections"), "ANSIBLE_NOCOLOR": "1", "ANSIBLE_LOCALHOST_WARNING": "false"})
         r = run(ansible_playbook(), "-c", "local", str(d / "play.yml"), "-e", f"@{d / 'vars.json'}", env=env, cwd=ROOT)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertEqual((out / "control").read_text(), "42 yes ")  # a trusted var is a template
+        self.assertEqual((out / "control").read_text(), "62615533 yes ")  # a trusted var is a template
         self.assertIn(f"JINJA='{JINJA}'\n", (out / "ok-api.env").read_text())
         self.assertIn(f"    mem_limit: {JINJA}\n", (out / "compose.yml").read_text())
         self.assertIn(f"@mcp path /{JINJA} /.well-known/oauth-protected-resource/{JINJA}\n", (out / "Caddyfile").read_text())
         for name in ("ok-api.env", "compose.yml", "Caddyfile"):
-            self.assertNotIn("42", (out / name).read_text().replace(str(d), ""), name)
+            self.assertNotIn("62615533", (out / name).read_text().replace(str(d), ""), name)
 
 
 # ---------- with a daemon ----------
@@ -1266,7 +1266,10 @@ class Core(unittest.TestCase):
         rc, out = run_core(d / "work", d / "edge", home)
         self.assertEqual(rc, 0, out[-20000:] + unhealthy_logs())
         services = set(root_run(["docker", "compose", "-f", str(compose), "config", "--services"], home).stdout.split())
-        self.assertEqual(services, {"headscale", "caddy", "gatus", "ntfy", "lldap", "authelia"})
+        self.assertEqual(services, {"headscale", "caddy", "gatus", "ntfy", "lldap", "authelia", "beszel"})
+        # No one has logged in through SSO here: the hub gets its provider and trusted proxy, and no identity link.
+        self.assertIn("provider: updated; proxy: updated; links: deleted 0", out)
+        self.assertIn("no SSO subject for the Beszel owner yet", out)
         first = core_containers()
         time.sleep(30)  # a crash loop shows as a new StartedAt or a restart count
         second = core_containers()

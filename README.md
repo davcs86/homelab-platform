@@ -12,7 +12,7 @@ flowchart LR
 
   subgraph callers["tailnet sources"]
     members["member devices<br/>laptop, phone"]
-    pushers["home machines<br/>db, pve: heartbeats<br/>staging: webhooks only"]
+    pushers["home machines<br/>db, pve: heartbeats<br/>staging: webhooks only<br/>agents push Beszel metrics"]
   end
 
   subgraph edge["edge-01 (tag:edge) — public: 80, 443, 3478/udp"]
@@ -23,6 +23,7 @@ flowchart LR
     end
     headscale["headscale<br/>+ DERP / STUN"]
     gatus["Gatus"]
+    beszel["Beszel hub<br/>(PocketBase)"]
     ntfy["ntfy"]
     subgraph tenants["tenants: one Compose project each, from tenants/‹name›/manifest.yml"]
       wmcp["webhooks-mcp<br/>MCP :9100, ingest :9101"]
@@ -41,25 +42,28 @@ flowchart LR
     db["db :5432 / :6432 PgBouncer<br/>tag:db"]
     backuphost["backup<br/>tag:backup"]
     pve["pve<br/>tag:pve"]
+    llm["llm<br/>Beszel agent, pulled"]
   end
 
   joining -- "https" --> hs
   joining -. "STUN 3478/udp" .-> headscale
   hs --> headscale
 
-  clients -- "xstockstrat.public<br/>xstockstrat-staging.public<br/>webhooks-mcp.public<br/>auth.public<br/>commsgun.public<br/>happybaby.public" --> pub
+  clients -- "xstockstrat.public<br/>xstockstrat-staging.public<br/>webhooks-mcp.public<br/>auth.public<br/>commsgun.public<br/>happybaby.public<br/>monitor.public" --> pub
   pub -- "/mcp, OAuth" --> wmcp
   pub --> app
   pub --> staging
   pub -- "auth" --> authelia
   pub --> happybaby
   pub -- "dashboard" --> commsgun
+  pub -- "SSO login" --> beszel
   authelia -- "LDAP" --> lldap
 
   members -- "status, ntfy,<br/>comms, webhooks, lldap" --> priv
-  pushers -- "status.private<br/>webhooks.private" --> priv
+  pushers -- "status.private<br/>webhooks.private<br/>monitor.private" --> priv
   priv -- "ingest" --> wmcp
   priv --> gatus
+  priv -- "agents (push)" --> beszel
   priv --> ntfy
   priv -- "comms (enqueue)" --> commsgun
   priv --> lldap
@@ -70,6 +74,7 @@ flowchart LR
   repo <-- "pgBackRest TLS" --> db
   backupjob -- "rsync / rrsync" --> backuphost
   gatus -. "probe :8006" .-> pve
+  beszel -. "pull :45876" .-> llm
 ```
 
 Public exposure is exactly **80/tcp, 443/tcp, 3478/udp** (DO Cloud Firewall). SSH is reachable only over the tailnet
@@ -77,9 +82,9 @@ Public exposure is exactly **80/tcp, 443/tcp, 3478/udp** (DO Cloud Firewall). SS
 behind per-IP rate limits, one view for every client (no tailnet bypass); other `/agent` paths, the unauthenticated tool catalog among
 them, are 404. Their former names `xstockstrat.<domain>` and `xstockstrat-staging.<domain>` are not served. Every 443 hostname is an entry in `edge_sites` or a tenant's route.
 Each zone holds one kind of name: `*.ts.<domain>` is machines only (named by headscale; Caddy serves nothing there), `<service>.private.<domain>` is a tailnet-only service
-(status, ntfy, commsgun's enqueue API `comms`, the webhooks ingest, lldap's admin UI) and `<service>.public.<domain>` an internet service (the apps, webhooks-mcp, the SSO portal `auth`, the commsgun dashboard, happybabytracker), both served by the edge's Caddy wherever the service runs. A new portal under either zone needs no DNS or token registration; see [`docs/runbooks/onboard-service.md`](docs/runbooks/onboard-service.md) § 4.
+(status, ntfy, commsgun's enqueue API `comms`, the webhooks ingest, lldap's admin UI, the Beszel agents' `monitor`) and `<service>.public.<domain>` an internet service (the apps, webhooks-mcp, the SSO portal `auth`, the commsgun dashboard, happybabytracker, the Beszel hub `monitor`), both served by the edge's Caddy wherever the service runs. A new portal under either zone needs no DNS or token registration; see [`docs/runbooks/onboard-service.md`](docs/runbooks/onboard-service.md) § 4.
 
-The edge runs a **core** Compose project (headscale, Caddy, Gatus, ntfy, lldap, Authelia; `/opt/edge/compose.yml`) and
+The edge runs a **core** Compose project (headscale, Caddy, Gatus, ntfy, lldap, Authelia, Beszel; `/opt/edge/compose.yml`) and
 one project per **tenant**, a service that runs on the edge (webhooks-mcp, commsgun, happybabytracker; under
 `/opt/edge/tenants/<name>/`). A tenant is a manifest plus an `edge_tenants` registry entry, which `scripts/tenant_model.py`
 validates and turns into its project and its share of the core's Caddy, Gatus, Authelia, DNS and backup configuration;
@@ -99,6 +104,7 @@ a tenant that fails to start leaves the core and the other tenants running.
 | `playbooks/diag-stun.yml` | read-only STUN evidence from both ends (run by verify) |
 | `playbooks/diag-boot.yml` | read-only boot and container diagnosis after a reboot (node-admin → `diagnose-boot`) |
 | `playbooks/db.yml` | database host: PostgreSQL + TimescaleDB, PgBouncer, pgBackRest (`docs/runbooks/db-host.md`) |
+| `roles/beszel_agent/` | the Beszel agent on a machine: pinned binary, systemd unit, push or pull (`docs/runbooks/monitoring.md`) |
 | `playbooks/app.yml` | Compose app VMs: users, Tailscale, pinned Docker, the app-deploy gate (`docs/runbooks/deploy-compose-app.md`) |
 | `scripts/` | `check-instance.sh` (validates an instance, the owner's in CI's `instance` job, without comparing its values with a literal); offline tests, run on `examples/instance` (`PLATFORM_INSTANCE_DIR=examples/instance`; `policy-test.sh`, `caddy-routing-test.sh`, `authelia-config-test.py`, `sso-sync-test.py`, `sso-stack-test.py`, `tenant-manifest-test.py`, `tenant-stack-test.py`, `check-mode-test.py`, `plan-report-test.py`; the one exception, `owner-instance-test.py` (SSO P5 through the commsgun images; happybabytracker's first start after its CLI step), runs on `instance/` until the owner keeps, retires or generalises it), `tenant_model.py` (the tenant model), `plan-report.py` (a plan's changed tasks, against `plan-allow.txt`), `stun-probe.py`, `tls-check.py`, `runner-tailnet.sh`, `init_secrets.py`, `sso_sync.py` (lldap ensure and `sub` reconcile, run by the deploy) |
 | `instance/tenants/<name>/manifest.yml` | what each tenant is and needs (shape: `schemas/tenant-manifest.schema.json`) |

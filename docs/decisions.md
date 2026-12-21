@@ -19,6 +19,28 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
 - **Monitoring is Gatus**: public probes resolve through 1.1.1.1 (what the internet sees), home probes through
   MagicDNS; four dead-man heartbeats (Proxmox every 60 s, DB host every 5 min, the twice-daily edge backup + drill, pgBackRest backup) alert when silent.
   healthchecks.io is the dead-man for the edge itself, independent of ntfy and the tailnet.
+- **Beszel logs in only by a pre-linked OIDC subject** (2026-12-21; spec `docs/superpowers/specs/2026-12-21-beszel-monitoring-design.md` in the
+  owner's repository). The hub (core service `beszel`, `monitor.public`) has one user, the owner, and `edge-beszel-setup`
+  (`scripts/beszel_setup.py`) keeps exactly one `_externalAuths` record: the owner's Authelia `sub`, read by
+  `sso_sync.py sub`. No email is ever matched: the owner's address is `<beszel_owner>@monitor.invalid`, which no IdP
+  asserts. `USER_CREATION` is never set (Beszel would reset the users collection's `createRule`, so any unlinked login
+  would get an account) and `/api/beszel/create-user` is 404 at Caddy. The provider's `userInfoURL` is mandatory: without it
+  PocketBase reads the `id_token` unverified. With no `sub` yet (the owner never signed in to an SSO app) the deploy links
+  nothing and says so; it still succeeds.
+  - **The superuser is the `USER_EMAIL` account**; there is no separate superuser secret. `USER_PASSWORD` applies only at
+    the hub's first start; rotating it is `superuser upsert` (`docs/runbooks/monitoring.md`). PocketBase's admin UI and API
+    stay off the public name: it resolves a collection by name or by id, so Caddy hides `_superusers` and its fixed id
+    `pbc_3142635823` (`scripts/beszel-oidc-test.py` pins the id on the pinned image).
+  - **PocketBase `trustedProxy` is `X-Forwarded-For`, rightmost entry**, so its auth rate limits are per client behind Caddy
+    instead of one bucket for `127.0.0.1`. Caddy overwrites the header (EDGE-02), so a client cannot choose its entry.
+  - **A push agent's fingerprint is pinned from SOPS** (`beszel_fingerprint_<name>`, written to its `DATA_DIR`), so a rebuilt
+    machine needs no reset on the hub. The cost: it is no hardware binding; whoever holds a system's token and fingerprint
+    can send false metrics for that system. Pull systems hold neither (the hub dials them with its key).
+  - **The hub deletes every system `config.yml` does not list, with its history.** A headscale read failure therefore leaves
+    `config.yml` as it is (headscale is read after the stack starts, so a first deploy writes it); a push system whose token
+    no loaded SOPS file holds is listed without `token:`, with a message naming it: the hub keeps an existing system's
+    token and history, and a new one stays pending with a random token (`SyncSystems`, verified on the pinned hub). Hub
+    history is not backed up.
 - **Daily verify runs unattended.** Its external job has no `production` gate; its only secret is the
   `firewall:read` repo secret `DIGITALOCEAN_READ_TOKEN`. The tailnet job stays gated and manual-only.
 - **The tenant bump PRs (webhooks-mcp, commsgun, happybabytracker) are opened with the workflow token, not `PUSH_TOKEN`.** `PUSH_TOKEN` stays production-gated and

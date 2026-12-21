@@ -33,13 +33,14 @@ tenant_test_vars.require_example()
 ROOT = Path(__file__).resolve().parent.parent
 FIXTURES = tenant_test_vars.fixture_tree()  # the example instance's tenants beside ok-ldap, as one model root
 PLATFORM = {
-    "gatus_port": 8081, "authelia_port": 9091, "lldap_ui_port": 17170,
+    "gatus_port": 8081, "authelia_port": 9091, "lldap_ui_port": 17170, "beszel_port": 8090,
     "public_zone": "public.example.com",
     "private_zone": "private.example.com",
     "authelia_public_hostname": "auth.public.example.com",
     # What else the model compares tenants with (tenant_model.CORE_INPUT_VARS), in the inventory's shape.
     "headscale_hostname": "hs.example.com", "status_private_hostname": "status.private.example.com",
     "ntfy_private_hostname": "ntfy.private.example.com", "lldap_ui_private_hostname": "lldap.private.example.com",
+    "monitor_public_hostname": "monitor.public.example.com", "monitor_private_hostname": "monitor.private.example.com",
     "edge_sites": [{"name": "portal", "kind": "app", "hostname": "app.public.example.com", "zone": "public"}],
     "edge_monitors": [{"name": "proxmox-host", "group": "machines", "url": "tcp://pve.example.test:8006", "interval": "1m",
                        "client": "tailnet", "conditions": ["[CONNECTED] == true"]}],
@@ -527,7 +528,7 @@ class Refusals(unittest.TestCase):
 
     def test_a_host_port_the_core_binds_is_refused(self):
         for port, owner in ((8080, "headscale"), (9090, "headscale"), (2586, "ntfy"), (2019, "caddy"), (8081, "gatus_port"),
-                            (9091, "authelia_port"), (17170, "lldap_ui_port")):
+                            (9091, "authelia_port"), (17170, "lldap_ui_port"), (8090, "beszel_port")):
             def edit(v, port=port):
                 v["edge_tenants"][2]["routes"]["enqueue"]["host_port"] = port
             with self.subTest(port), self.assertRaisesRegex(tenant_model.TenantError,
@@ -806,7 +807,8 @@ class CoreNames(unittest.TestCase):
     def test_a_route_takes_no_core_hostname(self):
         for zone, label, source in (("public", "auth", "authelia_public_hostname"), ("public", "app", "edge site portal"),
                                     ("private", "status", "status_private_hostname"), ("private", "ntfy", "ntfy_private_hostname"),
-                                    ("private", "lldap", "lldap_ui_private_hostname")):
+                                    ("private", "lldap", "lldap_ui_private_hostname"),
+                                    ("public", "monitor", "monitor_public_hostname"), ("private", "monitor", "monitor_private_hostname")):
             with self.subTest(label):
                 self.refused(rf"^ok: hostname {label}\.{zone}\.example\.com is already used by the core \({source}\)$", None,
                              lambda v, z=zone, x=label: v["edge_tenants"][0]["routes"]["ui"].update(zone=z, label=x))

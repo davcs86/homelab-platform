@@ -6,14 +6,18 @@
              LDAP tenant's read-only account (in lldap_strict_readonly only, email `<name>@<--ldap-domain>`) exists with
              its SOPS password, and such an account no tenant asks for, still holding that email, is deleted.
   reconcile  each sso_people member's `sub` is the same in Authelia's storage and in lldap's `sso-sub`.
+  sub        prints an sso_people member's `sso-sub` (the one reconcile keeps), alone, for a caller that hides it.
 
 Usage: sso_sync.py ensure --lldap-url URL --compose FILE --groups G... --bind-user NAME --bind-email EMAIL
          [--ldap-prefix PREFIX --ldap-domain DOMAIN]
          (stdin: {"admin_password": ..., "bind_password": ..., "ldap_accounts": {name: password, ...}})
        sso_sync.py reconcile --lldap-url URL --compose FILE   (stdin: {"admin_password": ...})
+       sso_sync.py sub --user ID --lldap-url URL              (stdin: {"admin_password": ...})
 The secrets come on stdin as one JSON object, never in argv or the environment.
-Exit 0 done, 2 refused (unsafe state or mismatch; nothing written), 1 error. Prints one JSON object of usernames and
-counts; deploy logs are public, so never a sub, an email, an attribute value or a secret.
+Exit 0 done, 2 refused (unsafe state or mismatch; nothing written), 1 error, 3 (sub) the user is absent, not in
+sso_people, or has no sso-sub.
+ensure and reconcile print one JSON object of usernames and counts; deploy logs are public, so never a sub, an email,
+an attribute value or a secret.
 """
 import argparse
 import json
@@ -392,11 +396,19 @@ def reconcile(args, admin_password) -> tuple:
     return summary, None
 
 
+def user_sub(args, admin_password):
+    """The sso_people member's sso-sub, or None (absent user, non-member or no attribute)."""
+    return lldap_subs(Lldap(args.lldap_url, admin_password).state()["users"]).get(args.user.lower())
+
+
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = p.add_subparsers(dest="cmd", required=True)
     e = sub.add_parser("ensure")
     r = sub.add_parser("reconcile")
+    s = sub.add_parser("sub")
+    s.add_argument("--user", required=True)
+    s.add_argument("--lldap-url", required=True)
     for sp in (e, r):
         sp.add_argument("--lldap-url", required=True)
         sp.add_argument("--compose", required=True)
@@ -409,6 +421,14 @@ def main(argv=None) -> int:
     try:
         if args.cmd == "ensure":
             print(json.dumps(ensure(args, *read_secrets(sys.stdin, "admin_password", "bind_password", optional=("ldap_accounts",)))))
+            return 0
+        if args.cmd == "sub":
+            value = user_sub(args, *read_secrets(sys.stdin, "admin_password"))
+            if not value:
+                print(f"sso_sync sub: lldap user {args.user} is absent, not in {PEOPLE_GROUP}, or has no {SUB_ATTRIBUTE}",
+                      file=sys.stderr)
+                return 3
+            print(value)
             return 0
         summary, refused = reconcile(args, *read_secrets(sys.stdin, "admin_password"))
         print(json.dumps(summary))

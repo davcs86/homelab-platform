@@ -1,0 +1,13 @@
+---
+# Push or pull, from the beszel_systems entry named like this host; empty when there is none.
+beszel_agent_mode: "{{ beszel_systems | default([]) | selectattr('name', 'equalto', inventory_hostname) | map(attribute='mode') | list | first | default('') }}"
+beszel_agent_user: beszel
+beszel_agent_port: 45876
+beszel_agent_etc_dir: /etc/beszel-agent
+beszel_agent_data_dir: /var/lib/beszel-agent
+beszel_agent_lib_dir: /usr/local/lib/beszel-agent
+beszel_agent_url: "https://github.com/henrygd/beszel/releases/download/v{{ beszel_agent_version }}/beszel-agent_linux_amd64.tar.gz"
+beszel_agent_hub_address: ""
+beszel_agent_listen_address: ""
+beszel_agent_token: ""
+beszel_agent_fingerprint: ""

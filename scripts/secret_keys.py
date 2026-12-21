@@ -17,6 +17,8 @@ LOOP_KEY = re.compile(r"\bkey:\s*([a-z][a-z_0-9]*)")
 PASSWORD_KEY = re.compile(r"""['"]?\b(?:password_key|gate_sops_key)['"]?:\s*['"]?([a-z][a-z_0-9]*)""")
 # A template loop `{% for app in <registry> %}` reading edge_secrets[app.key]: the inventory list's items carry `key: <name>`.
 REGISTRY_LOOP = re.compile(r"\{%-?\s*for\s+(\w+)\s+in\s+(\w+)")
+# The beszel_agent caller reads a system's pair by a computed name: edge_secrets['beszel_token_' ~ <host>].
+BESZEL_READ = re.compile(r"""edge_secrets\[\s*['"]beszel_(token|fingerprint)_['"]\s*~""")
 # A read of a tenant's own file: tenant_secrets.<tenant>.<name> or tenant_secrets['<tenant>'].<name> (the flat key is
 # <tenant>_<name>, as tenant_model.owned_keys strips it).
 TENANT_READ = re.compile(r"""tenant_secrets(?:\.([a-z][a-z_0-9]*)|\[\s*['"]([a-z][a-z0-9_-]*)['"]\s*\])\.([a-z][a-z_0-9]*)""")
@@ -56,6 +58,13 @@ def used_keys(root: Path = ROOT, inst: Path | None = None) -> set[str]:
                 used |= {i["key"] for i in registries.get(registry, []) if isinstance(i, dict) and isinstance(i.get("key"), str)}
     v = tenant_model.load_vars(*(f for f in instance.edge_vars_files(inst) if f.is_file()))
     used |= tenant_model.secret_keys(inst, v)
+    # The hub's keys (a site's token only when the edge loads its node file); the edge's own pair only for the kinds read (BESZEL_READ).
+    if v.get("beszel_systems"):
+        hosts = yaml.safe_load(f.read_text()) if (f := instance.inventory_file(inst)).is_file() else {}
+        where = core_secret_keys.beszel_keys(v, hosts)
+        unloaded = {k for k, site in where["node"].items() if not (instance.secrets_dir(inst) / f"nodes/{site}/heartbeat.sops.yaml").is_file()}
+        kinds = {k for f in platform for k in BESZEL_READ.findall(f.read_text())}
+        used |= (set(core_secret_keys.beszel_hub_keys(v)) - unloaded) | {k for k in where["edge"] if k.split("_")[1] in kinds}
     # Read only inside a role or tasks the switch skips (the edge's repository, the DB host's side): not used while it is off.
     off = set(core_secret_keys.PGBACKREST_REPO_KEYS + core_secret_keys.PKI_KEYS + core_secret_keys.PGBACKREST_DB_KEYS)
     return used if v.get("pgbackrest_repo_enabled") else used - off

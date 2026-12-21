@@ -98,7 +98,8 @@
     content: "{{ _records | sort(attribute='name') | sort(attribute='type') | to_nice_json(sort_keys=true) }}\n"
   vars:
     _names: >-
-      {{ [status_private_hostname, ntfy_private_hostname, lldap_ui_private_hostname]
+      {{ [status_private_hostname, ntfy_private_hostname, lldap_ui_private_hostname,
+          monitor_private_hostname]
          + edge_tenant_model.private_names }}
     _records: >-
       {{ _names | map('community.general.dict_kv', 'name') | map('combine', {'type': 'A', 'value': edge_tailnet_ipv4}) | list

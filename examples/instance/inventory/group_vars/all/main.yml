@@ -12,6 +12,8 @@ public_app_hostname: "app.{{ public_zone }}"
 acme_email: ops@example.com
 status_private_hostname: "status.{{ private_zone }}"
 ntfy_private_hostname: "ntfy.{{ private_zone }}"
+monitor_public_hostname: "monitor.{{ public_zone }}"
+monitor_private_hostname: "monitor.{{ private_zone }}"
 
 # ---------- DigitalOcean ----------
 do_region: ams3
@@ -65,6 +67,16 @@ ntfy_alert_topic: example-alerts
 ntfy_admin_user: admin
 gatus_port: 8081
 
+beszel_port: 8090
+beszel_owner: ops_admin
+# Public half of the hub key; the SOPS beszel_hub_key must be its private half.
+beszel_hub_public_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMfR171nVGOuDn63tJ2wVp+70gIcdnxvcCoCoJCP1mjR"
+beszel_systems:
+  - {name: edge-01, mode: push}
+  - {name: pve-1, mode: push, site: pve-1}
+  - {name: db-1, mode: push}
+  - {name: llm-1, mode: pull}
+
 edge_sites: []
 edge_monitors: []
 heartbeat_backup_interval: 14h
@@ -86,8 +98,15 @@ sso_smtp:
   sender: "{{ tenant_secrets['ok-files'].senders.a.default_sender }}"
   tls_server_name: smtp.ok-files.invalid
   ca_crt: "{{ tenant_secrets['ok-files'].smtp_tls_ca_crt }}"
-sso_groups: [sso_people]
-authelia_oidc_clients: []
+sso_groups: [sso_people, monitor]
+authelia_oidc_clients:
+  - id: beszel
+    kind: web
+    group: monitor
+    redirect_uris:
+      - "https://{{ monitor_public_hostname }}/api/oauth2-redirect"
+      - "https://{{ monitor_public_hostname }}/"
+    key: authelia_client_secret_beszel_pbkdf2
 
 # ---------- Backups ----------
 backup_schedule: "*-*-* 00,12:00:00 UTC"
