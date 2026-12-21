@@ -126,6 +126,21 @@ class Config(unittest.TestCase):
         self.assertEqual(task("Say why Beszel cannot watch a push system yet")["when"],
                          "('beszel_token_' ~ item | replace('-', '_')) not in edge_secrets")
 
+    def test_an_unread_node_list_leaves_config_yml_as_it_is(self):
+        """headscale down or its exec failing is no missing peer: rewriting would drop the pull systems and their history."""
+        expr = task("Did headscale list its nodes for Beszel")["ansible.builtin.set_fact"]["_beszel_nodes_read"]
+        env = jinja2.Environment()
+        env.tests["match"] = lambda value, pattern: re.match(pattern, value) is not None  # Ansible's `match` test
+        read = lambda rc, out: env.from_string(expr).render(_hs_nodes_caddy={"rc": rc, "stdout": out}) == "True"  # noqa: E731
+        nodes = '[\n  {"given_name": "llm-1", "ip_addresses": ["100.64.0.7"]}\n]'
+        self.assertEqual([read(0, nodes), read(0, "[]"), read(1, nodes), read(0, ""), read(0, "Error: dial unix"), read(1, "")],
+                         [True, True, False, False, False, False])
+        guard = "_beszel_nodes_read or beszel_systems | selectattr('mode', 'equalto', 'pull') | list | length == 0"
+        self.assertEqual(task("Beszel systems")["when"], guard)
+        for name in ("Tailnet addresses of the Beszel pull systems", "Say why Beszel cannot watch a pull system yet"):
+            self.assertEqual(task(name)["when"], "_beszel_nodes_read")
+        self.assertEqual(task("Say why the Beszel systems are left as they are")["when"], "not _beszel_nodes_read and _beszel_pull | length > 0")
+
     def test_users_is_owner_invalid_email(self):
         self.assertEqual({tuple(s["users"]) for s in systems()}, {(OWNER_EMAIL,)})
 
@@ -143,6 +158,13 @@ class Env(unittest.TestCase):
         lines = env_lines(s)
         self.assertEqual(s.read, {"beszel_user_password"})
         self.assertEqual([line.split("=")[0] for line in lines if "-FAKE" in line], ["USER_PASSWORD"])
+
+    def test_the_password_check_shows_its_message(self):
+        t = task("The Beszel owner password fits a single-quoted env line")
+        self.assertNotIn("no_log", t)  # quiet: the failure prints fail_msg (a key name), never the value
+        self.assertFalse([b["name"] for b in TASKS if b.get("no_log") and t in b.get("block", [])])  # nor its block's
+        self.assertIs(t["ansible.builtin.assert"]["quiet"], True)
+        self.assertNotIn("{{", t["ansible.builtin.assert"]["fail_msg"])
 
     def test_env_file_is_written_without_a_handler(self):
         t = task("Beszel environment")

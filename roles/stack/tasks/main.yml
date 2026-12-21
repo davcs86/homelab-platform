@@ -295,29 +295,26 @@
       set beszel_hub_public_key to the public line init-secrets printed (or `ssh-keygen -y` of the key) and commit it
     quiet: true
 
-# fail_msg may name a key, never a value.
-- name: Beszel owner account
-  no_log: true
-  block:
-    - name: The Beszel owner password fits a single-quoted env line
-      ansible.builtin.assert:
-        that:
-          - edge_secrets.beszel_user_password is defined
-          - edge_secrets.beszel_user_password is string
-          - edge_secrets.beszel_user_password | length > 0
-          - "\"'\" not in edge_secrets.beszel_user_password"
-          - "'\\\\' not in edge_secrets.beszel_user_password"
-          - "'\\r' not in edge_secrets.beszel_user_password"
-          - "'\\n' not in edge_secrets.beszel_user_password"
-        fail_msg: "platform.sops.yaml: beszel_user_password is missing, empty, or holds a quote, backslash or line break"
-        quiet: true
+# Not hidden: quiet prints fail_msg, which names the key, never its value.
+- name: The Beszel owner password fits a single-quoted env line
+  ansible.builtin.assert:
+    that:
+      - edge_secrets.beszel_user_password is defined
+      - edge_secrets.beszel_user_password is string
+      - edge_secrets.beszel_user_password | length > 0
+      - "\"'\" not in edge_secrets.beszel_user_password"
+      - "'\\\\' not in edge_secrets.beszel_user_password"
+      - "'\\r' not in edge_secrets.beszel_user_password"
+      - "'\\n' not in edge_secrets.beszel_user_password"
+    fail_msg: "platform.sops.yaml: beszel_user_password is missing, empty, or holds a quote, backslash or line break"
+    quiet: true
 
-    - name: Beszel environment
-      ansible.builtin.template:
-        src: beszel.env.j2
-        dest: "{{ edge_root }}/beszel/beszel.env"
-        mode: "0600"
-      no_log: true
+- name: Beszel environment
+  ansible.builtin.template:
+    src: beszel.env.j2
+    dest: "{{ edge_root }}/beszel/beszel.env"
+    mode: "0600"
+  no_log: true
 
 - name: Compose file
   ansible.builtin.template:
@@ -360,6 +357,20 @@
       the edge has no staging-VM deny rule until it joins and deploy runs again
   when: staging_tailnet_host is defined and staging_vm_ips | length == 0
 
+# An unread node list is not a missing peer: config.yml is then left as it is, or the hub would delete their history.
+- name: Did headscale list its nodes for Beszel
+  ansible.builtin.set_fact:
+    _beszel_nodes_read: "{{ _hs_nodes_caddy.rc == 0 and _hs_nodes_caddy.stdout | trim is match('(?s)^\\[.*\\]$') }}"
+
+- name: Say why the Beszel systems are left as they are
+  ansible.builtin.debug:
+    msg: >-
+      headscale did not list its nodes (not up yet, or the query failed): the hub keeps its current systems
+      until deploy runs again with headscale up
+  when: not _beszel_nodes_read and _beszel_pull | length > 0
+  vars:
+    _beszel_pull: "{{ beszel_systems | selectattr('mode', 'equalto', 'pull') | list }}"
+
 - name: No Beszel pull system resolved yet
   ansible.builtin.set_fact:
     beszel_pull_addresses: {}
@@ -370,17 +381,17 @@
     beszel_pull_addresses: "{{ beszel_pull_addresses | combine({item: _ipv4[0]} if _ipv4 else {}) }}"
   vars:
     _ipv4: >-
-      {{ ((_hs_nodes_caddy.stdout if _hs_nodes_caddy.rc == 0 and _hs_nodes_caddy.stdout | length > 0 else '[]') | from_json
-          | selectattr('given_name', 'equalto', item) | map(attribute='ip_addresses') | first | default([]))
-         | select('match', '^[0-9]+([.][0-9]+){3}$') | list }}
+      {{ (_hs_nodes_caddy.stdout | from_json | selectattr('given_name', 'equalto', item) | map(attribute='ip_addresses')
+          | first | default([])) | select('match', '^[0-9]+([.][0-9]+){3}$') | list }}
   loop: "{{ beszel_systems | selectattr('mode', 'equalto', 'pull') | map(attribute='name') | list }}"
+  when: _beszel_nodes_read
 
 - name: Say why Beszel cannot watch a pull system yet
   ansible.builtin.debug:
     msg: >-
-      {{ item }} is not a registered tailnet node (or headscale is not up yet): the hub leaves it out of its systems
-      until it joins and deploy runs again
+      {{ item }} is not a registered tailnet node: the hub leaves it out of its systems until it joins and deploy runs again
   loop: "{{ beszel_systems | selectattr('mode', 'equalto', 'pull') | map(attribute='name') | reject('in', beszel_pull_addresses) | list }}"
+  when: _beszel_nodes_read
 
 # Prints a system's name only. A site's token is in nodes/<site>/heartbeat.sops.yaml, loaded only when the instance holds it.
 - name: Say why Beszel cannot watch a push system yet
@@ -505,6 +516,7 @@
     group: "10001"
     mode: "0600"
   no_log: true
+  when: _beszel_nodes_read or beszel_systems | selectattr('mode', 'equalto', 'pull') | list | length == 0
 
 - name: PyYAML for the SSO sync (pinned)
   ansible.builtin.apt:
