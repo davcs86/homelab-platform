@@ -192,17 +192,25 @@ class Repository(unittest.TestCase):
                          "(generated credentials) or add the operator value by hand; see the README beside the instance's SOPS files")
 
     def test_the_edges_beszel_keys_are_read_and_held_and_other_hosts_fingerprints_are_not(self):
-        """The hub reads each push system's token it can load (home.sops.yaml's too; pve-1's node file is not in the example);
-        the edge agent its own pair."""
+        """The hub reads each push system's token it can load (home.sops.yaml's too; a site's only when the instance holds its
+        node file); the edge agent its own pair. The instance's own systems and inventory decide which keys those are."""
         used, held = secret_keys.used_keys(), secret_keys.file_keys()
-        edge = {"beszel_hub_key", "beszel_user_password", "beszel_token_edge_01", "beszel_fingerprint_edge_01", "beszel_token_db_1"}
-        self.assertEqual({k for k in used if k.startswith("beszel_")}, edge)
-        self.assertLessEqual(edge, held)
-        # Held as init-secrets writes them: the hub's two and each push system's pair in the platform or home file.
         v = yaml.safe_load((instance.vars_dir() / "main.yml").read_text())
         where = core_secret_keys.beszel_keys(v, yaml.safe_load(instance.inventory_file().read_text()))
-        generated = set(core_secret_keys.BESZEL_FIXED_KEYS) | set(where["edge"]) | set(where["home"])
-        self.assertEqual({k for k in held if k.startswith("beszel_")}, generated)
+        unloaded = {k for k, site in where["node"].items() if not (instance.secrets_dir() / f"nodes/{site}/heartbeat.sops.yaml").is_file()}
+        self.assertTrue(where["edge"] and where["home"], where)  # an edge pair and a home token: neither check below is empty
+        edge = (set(core_secret_keys.beszel_hub_keys(v)) - unloaded) | set(where["edge"])
+        self.assertEqual({k for k in used if k.startswith("beszel_")}, edge)
+        self.assertLessEqual(edge, held)
+        # Held where init-secrets writes them: the hub's two and the edge's pair in the platform file, the rest at home or in a
+        # held node file.
+        files = {"platform.sops.yaml": {*core_secret_keys.BESZEL_FIXED_KEYS, *where["edge"]}, "home.sops.yaml": set(where["home"])}
+        for k, site in where["node"].items():
+            files.setdefault(f"nodes/{site}/heartbeat.sops.yaml", set()).add(k)
+        for name, keys in files.items():
+            f = instance.secrets_dir() / name
+            got = {k for k in secret_keys.file_keys(f) if k.startswith("beszel_")} if f.is_file() else set()
+            self.assertEqual(got, keys - unloaded, name)
 
     def test_a_renamed_or_dropped_beszel_read_leaves_the_edges_key_unused(self):
         systems = "beszel_systems:\n  - {name: edge-01, mode: push}\n"
