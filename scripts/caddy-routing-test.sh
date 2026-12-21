@@ -95,7 +95,17 @@ docker run -d --name caddy-routing-test --network host \
 head -c 20000 /dev/zero >"$work/big"
 head -c 262145 /dev/zero >"$work/big_ingest"
 head -c 262144 /dev/zero >"$work/at_cap_ingest"
-for _ in $(seq 1 30); do curl -sk --noproxy "*" -o /dev/null --resolve "$ok_host:443:127.0.0.1" "https://$ok_host/" && break; sleep 1; done
+ready=""
+for _ in $(seq 1 30); do
+  if curl -sk --noproxy "*" -o /dev/null --resolve "$ok_host:443:127.0.0.1" "https://$ok_host/"; then ready=1; break; fi
+  [ "$(docker inspect -f '{{.State.Running}}' caddy-routing-test 2>/dev/null)" = true ] || break
+  sleep 1
+done
+if [ -z "$ready" ]; then
+  echo "FAIL  Caddy did not start; its output follows, and no route was tested" >&2
+  docker logs caddy-routing-test >&2 || true
+  exit 1
+fi
 
 fail=0
 req() { # <host> [curl args...] -> "<status> <body>"
