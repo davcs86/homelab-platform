@@ -8,7 +8,9 @@ image, its entrypoint replaced by sleep), a tenant with a digest that does not e
 running containers' hardening and uid, and the restart on a secret-file change. A registered tenant's own pinned
 images are started by `scripts/check-instance.sh --start-images`. Core: the stack role, as site.yml runs it, starts the
 core from the example with every switch off, its `public_names` tasks skipped (example.com has no DNS or CA here).
-TENANT_STACK_TEST_REQUIRE_DOCKER=1 turns a skip for want of Docker, ansible-playbook or root into a failure."""
+TENANT_STACK_TEST_REQUIRE_DOCKER=1 turns a skip for want of Docker, ansible-playbook or root into a failure.
+TENANT_STACK_TEST_CADDY_LOADED=1 says ci.yml's caddy-image job built the core's Caddy image and it is loaded under the
+role's name: the role's `caddy_build` task is skipped. Either way the rendered build must be that job's build."""
 import copy
 import hashlib
 import importlib.util
@@ -51,6 +53,7 @@ mt = _load("tenant_manifest_test", "scripts/tenant-manifest-test.py")
 FIXTURES = mt.FIXTURES  # the example instance's tenants beside ok-ldap, as one model root
 
 REQUIRE = flag("TENANT_STACK_TEST_REQUIRE_DOCKER")
+CADDY_LOADED = flag("TENANT_STACK_TEST_CADDY_LOADED")
 PLATFORM = mt.PLATFORM
 FIXTURE_VALUES = mt.SECRETS
 AUTH = PLATFORM["authelia_public_hostname"]
@@ -881,7 +884,7 @@ class ManifestValuesAreNeverJinja(unittest.TestCase):
     Caddyfile literally. A trusted extra var holding the same text is templated, which shows the check can see it."""
 
     def test_on_the_pinned_ansible_core(self):
-        pin = re.search(r"^ansible-core==(\S+)$", (ROOT / "requirements.txt").read_text(), re.M).group(1)
+        pin = re.search(r"^ansible-core==(\S+)$", (ROOT / "requirements.in").read_text(), re.M).group(1)
         version = run(ansible_playbook(), "--version").stdout.split("[core ")[1].split("]")[0]
         self.assertEqual(version, pin, "run this test on the pinned ansible-core")
         d = Path(tempfile.mkdtemp())
@@ -1196,6 +1199,35 @@ def root_run(cmd, home: Path):
     return run(*full, env=env, timeout=600)
 
 
+CI_CADDY_DOCKERFILE = ROOT / "roles/stack/files/caddy/Dockerfile"  # the context ci.yml's caddy-image job builds
+
+
+def ci_caddy_build():
+    """The run script of ci.yml's one step that builds Caddy."""
+    jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())["jobs"]
+    (script,) = [s["run"] for j in jobs.values() for s in j["steps"] if "docker build" in s.get("run", "")]
+    return script
+
+
+def ci_caddy_build_args():
+    """{BUILD_ARG: pin} as that step passes them: each key of its loop, upper-cased, with versions.yml's value."""
+    pins = yaml.safe_load(instance.core_versions().read_text())
+    keys = re.search(r"(?m)^for k in ([a-z_ ]+); do$", ci_caddy_build()).group(1).split()
+    return {k.upper(): str(pins[k]) for k in keys}
+
+
+def ci_caddy_role_name():
+    """The second name that step gives the image, with the pins in place: the one the role's compose file must ask for."""
+    pins = yaml.safe_load(instance.core_versions().read_text())
+    script = ci_caddy_build()
+    for line in ('commit="$(scripts/pin.sh caddy_ratelimit_commit)"', 'role="edge-caddy:$(scripts/pin.sh caddy_version)-${commit:0:12}"',
+                 'docker build "${args[@]}" -t edge-caddy:ci -t "$role" roles/stack/files/caddy',
+                 'docker save -o "$RUNNER_TEMP/edge-caddy.tar" edge-caddy:ci "$role"'):
+        if line not in script.splitlines():
+            raise AssertionError(f"ci.yml's Caddy build no longer has the line: {line}")
+    return f"edge-caddy:{pins['caddy_version']}-{pins['caddy_ratelimit_commit'][:12]}"
+
+
 def run_core(work: Path, edge_root: Path, home: Path, args=()):
     """site.yml's secrets and model pre_tasks, then the stack role, on this host as root; returns (rc, output)."""
     site = next(p for p in yaml.safe_load((ROOT / "playbooks/site.yml").read_text()) if "hosts" in p)
@@ -1264,8 +1296,12 @@ class Core(unittest.TestCase):
             self.addCleanup(root_run, ["apt-mark", "unhold", "python3-yaml"], home)
         compose = d / "edge/compose.yml"
         self.addCleanup(lambda: root_run(["docker", "compose", "-p", CORE_PROJECT, "down", "-v", "--remove-orphans"], home))
-        rc, out = run_core(d / "work", d / "edge", home)
+        rc, out = run_core(d / "work", d / "edge", home, ("--skip-tags", "caddy_build") if CADDY_LOADED else ())
         self.assertEqual(rc, 0, out[-20000:] + unhealthy_logs())
+        self.assertEqual(root_run(["cat", str(d / "edge/caddy/Dockerfile")], home).stdout, CI_CADDY_DOCKERFILE.read_text())
+        caddy = yaml.safe_load(root_run(["cat", str(compose)], home).stdout)["services"]["caddy"]
+        self.assertEqual(caddy["build"], {"context": "./caddy", "args": ci_caddy_build_args()})
+        self.assertEqual(caddy["image"], ci_caddy_role_name())
         services = set(root_run(["docker", "compose", "-f", str(compose), "config", "--services"], home).stdout.split())
         self.assertEqual(services, {"headscale", "caddy", "gatus", "ntfy", "lldap", "authelia", "beszel"})
         # No one has logged in through SSO here: the hub gets its provider and trusted proxy, and no identity link.

@@ -29,7 +29,7 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.13"
-      - run: pip install -r requirements.txt
+      - run: pip install --require-hashes -r requirements-dev.txt
       - uses: ./.github/actions/instance
       - run: scripts/install-collections.sh
       - name: yamllint, ansible-lint, every playbook's syntax, shellcheck, the pinned actionlint (all run; any failure fails)
@@ -48,7 +48,7 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.13"
-      - run: pip install -r requirements.txt
+      - run: pip install --require-hashes -r requirements-dev.txt
       - uses: ./.github/actions/instance
       - run: scripts/install-collections.sh
       - name: ci.yml's jobs - every test script named or excepted, linters and suites apart, the gate waits for every job
@@ -67,7 +67,7 @@ jobs:
         run: python3 scripts/bump-platform-test.py
       - name: release-guard - which commit a release may tag, and every refusal (fake gh)
         run: python3 scripts/release-guard-test.py
-      - name: Each requirements.txt pin agrees with its row in docs/versions.md
+      - name: Each requirements pin agrees with its row in docs/versions.md; both compiled files carry it, with hashes
         run: python3 scripts/requirements-rows-test.py
       - name: Every secret key the roles read exists in the example's SOPS files
         run: python3 scripts/secrets-keys-test.py
@@ -161,6 +161,8 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup
+        with:
+          requirements: dev
       - name: init-secrets fill-missing and its workflow steps on the instance (pinned sops, throwaway ssh key)
         env:
           INIT_SECRETS_TEST_REQUIRE_SOPS: "1"
@@ -176,7 +178,34 @@ jobs:
       - name: check-instance on the example, its secrets decrypted with the committed test key
         run: scripts/check-instance.sh examples/instance --key examples/instance/secrets/test-age-key.txt --require-docker --require-key
 
+  # Built once: the caddy and tenant-stack jobs load it.
+  caddy-image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build Caddy with pinned plugins
+        run: |
+          args=()
+          for k in caddy_builder_image caddy_runtime_image caddy_version caddy_go_toolchain caddy_dns_desec_version caddy_ratelimit_commit; do
+            v="$(scripts/pin.sh "$k")"
+            args+=(--build-arg "${k^^}=$v")
+          done
+          commit="$(scripts/pin.sh caddy_ratelimit_commit)"
+          role="edge-caddy:$(scripts/pin.sh caddy_version)-${commit:0:12}"
+          docker build "${args[@]}" -t edge-caddy:ci -t "$role" roles/stack/files/caddy
+          docker save -o "$RUNNER_TEMP/edge-caddy.tar" edge-caddy:ci "$role"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: edge-caddy
+          path: ${{ runner.temp }}/edge-caddy.tar
+          if-no-files-found: error
+          retention-days: 1
+
   caddy:
+    needs: caddy-image
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
@@ -188,17 +217,15 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.13"
-      - run: pip install -r requirements.txt
+      - run: pip install --require-hashes -r requirements-dev.txt
       - uses: ./.github/actions/instance
       - run: scripts/install-collections.sh
-      - name: Build Caddy with pinned plugins
-        run: |
-          args=()
-          for k in caddy_builder_image caddy_runtime_image caddy_version caddy_go_toolchain caddy_dns_desec_version caddy_ratelimit_commit; do
-            v="$(scripts/pin.sh "$k")"
-            args+=(--build-arg "${k^^}=$v")
-          done
-          docker build "${args[@]}" -t edge-caddy:ci roles/stack/files/caddy
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: edge-caddy
+          path: ${{ runner.temp }}
+      - name: Load the Caddy image the caddy-image job built
+        run: docker load -i "$RUNNER_TEMP/edge-caddy.tar"
       - name: Validate rendered Caddyfile
         run: |
           python3 scripts/tenant_test_vars.py --out "$RUNNER_TEMP/model.json"
@@ -209,7 +236,42 @@ jobs:
       - name: Routing, rate limits, body caps, tailnet split (offline, mock upstreams; the example's tenants and portal)
         run: scripts/caddy-routing-test.sh edge-caddy:ci
 
-  sso:
+  sso-stack:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      PLATFORM_INSTANCE_DIR: examples/instance  # the platform's tests run on the example instance
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          requirements: dev
+      - name: Pinned Authelia validates the rendered config and the generated client hashes
+        env:
+          SSO_STACK_TEST_REQUIRE_DOCKER: "1"
+        run: python3 scripts/sso-stack-test.py
+
+  beszel-oidc:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      PLATFORM_INSTANCE_DIR: examples/instance  # the platform's tests run on the example instance
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          requirements: dev
+      - name: Pinned Beszel hub - only the linked OIDC subject signs in, before and after a restart; the pinned agent fingerprint
+        env:
+          BESZEL_OIDC_TEST_REQUIRE_DOCKER: "1"
+        run: python3 scripts/beszel-oidc-test.py
+
+  tenant-stack:
+    needs: caddy-image
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
@@ -219,18 +281,32 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup  # sops: the core-start test loads the example's secrets as site.yml does
-      - name: Pinned Authelia validates the rendered config and the generated client hashes
-        env:
-          SSO_STACK_TEST_REQUIRE_DOCKER: "1"
-        run: python3 scripts/sso-stack-test.py
-      - name: Pinned Beszel hub - only the linked OIDC subject signs in, before and after a restart; the pinned agent fingerprint
-        env:
-          BESZEL_OIDC_TEST_REQUIRE_DOCKER: "1"
-        run: python3 scripts/beszel-oidc-test.py
+        with:
+          requirements: dev
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: edge-caddy
+          path: ${{ runner.temp }}
+      - name: Load the Caddy image the caddy-image job built
+        run: docker load -i "$RUNNER_TEMP/edge-caddy.tar"
       - name: Tenant role - compose template, a broken tenant among healthy ones, restart on a secret change, pinned images; the core starts healthy
         env:
           TENANT_STACK_TEST_REQUIRE_DOCKER: "1"
+          TENANT_STACK_TEST_CADDY_LOADED: "1"  # the role's build is skipped: the loaded image carries its name
         run: python3 scripts/tenant-stack-test.py
+
+  check-mode:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      PLATFORM_INSTANCE_DIR: examples/instance  # the platform's tests run on the example instance
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          requirements: dev
       - name: Plan mode - what runs for real under --check is reviewed read-only; the tenant role, retire and pre-flight in check mode
         env:
           TENANT_STACK_TEST_REQUIRE_DOCKER: "1"
@@ -242,7 +318,7 @@ jobs:
   ci-gate:
     name: CI Gate
     if: always()
-    needs: [lint, unit, policy, tools, secrets, caddy, sso]
+    needs: [lint, unit, policy, tools, secrets, caddy-image, caddy, sso-stack, beszel-oidc, tenant-stack, check-mode]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -253,8 +329,12 @@ jobs:
           echo "policy:  ${{ needs.policy.result }}"
           echo "tools:   ${{ needs.tools.result }}"
           echo "secrets: ${{ needs.secrets.result }}"
-          echo "caddy:   ${{ needs.caddy.result }}"
-          echo "sso:     ${{ needs.sso.result }}"
+          echo "caddy-image:  ${{ needs.caddy-image.result }}"
+          echo "caddy:        ${{ needs.caddy.result }}"
+          echo "sso-stack:    ${{ needs.sso-stack.result }}"
+          echo "beszel-oidc:  ${{ needs.beszel-oidc.result }}"
+          echo "tenant-stack: ${{ needs.tenant-stack.result }}"
+          echo "check-mode:   ${{ needs.check-mode.result }}"
       - name: Fail on upstream failure or cancellation
         if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
         run: |

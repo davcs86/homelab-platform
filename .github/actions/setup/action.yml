@@ -2,6 +2,9 @@
 name: controller-setup
 description: Python + pinned Ansible + collections + checksum-verified sops (and optionally tailscale) on the runner.
 inputs:
+  requirements:
+    description: "deploy: requirements.txt, what a deploy runs. dev: requirements-dev.txt, the same plus tests and lint"
+    default: deploy
   tailscale:
     description: Also install the pinned tailscale client
     default: "false"
@@ -9,11 +12,38 @@ inputs:
 runs:
   using: composite
   steps:
+    # The cache actions refuse a path with `..` in it: they get this repository's root as the shell resolves it.
+    - name: This repository's root, its requirements file and the hash of its collection pins
+      id: platform
+      shell: bash
+      env:
+        REQUIREMENTS: ${{ inputs.requirements }}
+      run: |
+        cd "$GITHUB_ACTION_PATH/../../.."
+        case "$REQUIREMENTS" in
+          deploy) file=requirements.txt ;;
+          dev) file=requirements-dev.txt ;;
+          *) echo "::error::setup: requirements is deploy or dev, not '$REQUIREMENTS'"; exit 1 ;;
+        esac
+        { echo "root=$PWD"; echo "requirements=$PWD/$file"; echo "collections=$(sha256sum requirements.yml | cut -d' ' -f1)"; } >> "$GITHUB_OUTPUT"
     - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
       with:
         python-version: "3.13"
+        cache: pip
+        cache-dependency-path: ${{ steps.platform.outputs.requirements }}
     - shell: bash
-      run: cd "$GITHUB_ACTION_PATH/../../.." && pip install -r requirements.txt && scripts/install-collections.sh
+      env:
+        REQUIREMENTS_FILE: ${{ steps.platform.outputs.requirements }}
+      run: pip install --require-hashes -r "$REQUIREMENTS_FILE"
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+      id: collections
+      with:
+        path: ${{ steps.platform.outputs.root }}/collections
+        key: collections-${{ steps.platform.outputs.collections }}
+    - name: Collections from Galaxy, when no cache holds these pins
+      if: steps.collections.outputs.cache-hit != 'true'
+      shell: bash
+      run: cd "$GITHUB_ACTION_PATH/../../.." && scripts/install-collections.sh
     # A nested local action would resolve in the calling repository: the lines of .github/actions/instance are repeated.
     - name: Instance directory for the later steps (scripts/instance.sh)
       shell: bash

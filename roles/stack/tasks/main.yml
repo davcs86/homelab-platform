@@ -348,6 +348,7 @@
   register: _caddy_build
   changed_when: "'Built' in _caddy_build.stderr or 'naming to' in _caddy_build.stderr"
   when: not ansible_check_mode
+  tags: [caddy_build]  # skipped only by the core-start test, where CI has loaded this image under its name
 
 - name: "Would run: Build the Caddy image (needed to validate the Caddyfile)"
   ansible.builtin.debug:

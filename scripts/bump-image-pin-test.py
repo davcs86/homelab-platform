@@ -382,7 +382,7 @@ class Workflow(unittest.TestCase):
         self.assertEqual(matrix_step()["id"], "matrix")
         self.assertIn('"$(python3 scripts/tenant_model.py bump-matrix)"', matrix_step()["run"])
         runs = [s.get("run") for s in m["steps"]]
-        self.assertLess(runs.index("pip install -r requirements.txt"), runs.index(matrix_step()["run"]))
+        self.assertLess(runs.index("pip install --require-hashes -r requirements.txt"), runs.index(matrix_step()["run"]))
         self.assertEqual(bump_job()["needs"], "matrix")
         self.assertEqual(bump_job()["strategy"], {"fail-fast": False, "matrix": {"include": "${{ fromJSON(needs.matrix.outputs.include) }}"}})
 

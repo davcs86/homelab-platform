@@ -18,7 +18,7 @@ updates:
         patterns: ["*"]
 
   - package-ecosystem: "pip"
-    directory: "/" # requirements.txt (controller: ansible-core, ansible-lint, yamllint, bcrypt)
+    directory: "/" # requirements.in, requirements-dev.in and the hashed .txt pip-compile writes from each
     schedule:
       interval: "weekly"
     cooldown:
