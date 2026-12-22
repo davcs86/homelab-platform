@@ -40,7 +40,7 @@ jobs:
     timeout-minutes: 20
     env:
       PLATFORM_INSTANCE_DIR: examples/instance  # the platform's tests run on the example instance
-      PYTHONDONTWRITEBYTECODE: "1"  # each suite's own process; a child under scripts/child_env.py's allow-list does not get it
+      PYTHONDONTWRITEBYTECODE: "1"  # children get it through scripts/child_env.py's allow-list
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
