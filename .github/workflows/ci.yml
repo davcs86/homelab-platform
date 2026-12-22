@@ -17,8 +17,8 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # A push whose tree the merged pull request's own green run passed runs nothing more, nor does a change to the
-  # documentation only (DOCS): every job but ci-gate needs this one and is skipped then (scripts/ci-verdict.sh).
+  # run: false for a push whose tree the merged pull request's own green run passed; then nothing more runs.
+  # full: false then, and for a change to the documentation only (DOCS), which runs lint and unit (scripts/ci-verdict.sh).
   verdict:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -29,6 +29,7 @@ jobs:
     outputs:
       tree: ${{ steps.verdict.outputs.tree }}
       run: ${{ steps.verdict.outputs.run }}
+      full: ${{ steps.verdict.outputs.full }}
     steps:
       # Two commits: a pull request's merge commit and its first parent, the base docs-only compares it with.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -44,26 +45,27 @@ jobs:
         run: |
           tree="$(git rev-parse 'HEAD^{tree}')"
           echo "tree=$tree" >> "$GITHUB_OUTPUT"
-          why=""
+          run=true full=true docs=""
           # shellcheck disable=SC2086  # DOCS is one path per word
           if [ "$EVENT" = push ]; then
             passed="$(scripts/ci-verdict.sh find "$tree")"
             if [[ "$passed" == https://* ]]; then
-              why="Tree \`$tree\` already passed in $passed"
+              run=false full=false
+              echo "Tree \`$tree\` already passed in $passed: every job but CI Gate is skipped." >> "$GITHUB_STEP_SUMMARY"
             elif scripts/ci-verdict.sh docs-only "$BEFORE" $DOCS; then
               passed="$(scripts/ci-verdict.sh green-push "$BEFORE")"
-              if [[ "$passed" == https://* ]]; then why="Only documentation changed since \`$BEFORE\`, which passed in $passed"; fi
+              if [[ "$passed" == https://* ]]; then docs="since \`$BEFORE\`, which passed in $passed"; fi
             fi
           elif [ "$EVENT" = pull_request ] && git rev-parse -q --verify 'HEAD^2^{commit}' >/dev/null &&
             scripts/ci-verdict.sh docs-only "$(git rev-parse 'HEAD^1')" $DOCS; then
-            why="Only documentation changed against \`$(git rev-parse 'HEAD^1')\`"
+            docs="against \`$(git rev-parse 'HEAD^1')\`"
           fi
-          if [ -n "$why" ]; then
-            echo "run=false" >> "$GITHUB_OUTPUT"
-            echo "$why: every job but CI Gate is skipped." >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo "run=true" >> "$GITHUB_OUTPUT"
+          if [ -n "$docs" ]; then
+            full=false
+            echo "Only documentation changed $docs: only lint and unit run." >> "$GITHUB_STEP_SUMMARY"
           fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+          echo "full=$full" >> "$GITHUB_OUTPUT"
 
   lint:
     needs: verdict
@@ -173,7 +175,7 @@ jobs:
 
   policy:
     needs: verdict
-    if: needs.verdict.outputs.run == 'true'
+    if: needs.verdict.outputs.full == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     env:
@@ -191,7 +193,7 @@ jobs:
 
   tools:
     needs: verdict
-    if: needs.verdict.outputs.run == 'true'
+    if: needs.verdict.outputs.full == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     env:
@@ -211,7 +213,7 @@ jobs:
 
   secrets:
     needs: verdict
-    if: needs.verdict.outputs.run == 'true'
+    if: needs.verdict.outputs.full == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
@@ -241,7 +243,7 @@ jobs:
   # Built once: the caddy and tenant-stack jobs load it.
   caddy-image:
     needs: verdict
-    if: needs.verdict.outputs.run == 'true'
+    if: needs.verdict.outputs.full == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -268,7 +270,7 @@ jobs:
 
   caddy:
     needs: [verdict, caddy-image]
-    if: needs.verdict.outputs.run == 'true'
+    if: needs.verdict.outputs.full == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
@@ -301,7 +303,7 @@ jobs:
 
   sso-stack:
     needs: verdict
-    if: needs.verdict.outputs.run == 'true'
+    if: needs.verdict.outputs.full == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
@@ -320,7 +322,7 @@ jobs:
 
   beszel-oidc:
     needs: verdict
-    if: needs.verdict.outputs.run == 'true'
+    if: needs.verdict.outputs.full == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
@@ -339,7 +341,7 @@ jobs:
 
   tenant-stack:
     needs: [verdict, caddy-image]
-    if: needs.verdict.outputs.run == 'true'
+    if: needs.verdict.outputs.full == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
@@ -365,7 +367,7 @@ jobs:
 
   check-mode:
     needs: verdict
-    if: needs.verdict.outputs.run == 'true'
+    if: needs.verdict.outputs.full == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
@@ -387,15 +389,15 @@ jobs:
   # The workflow an instance calls, run from this commit on the example: its images are fake and it has no home peers.
   check-instance:
     needs: verdict
-    if: needs.verdict.outputs.run == 'true'
+    if: needs.verdict.outputs.full == 'true'
     uses: ./.github/workflows/platform-check-instance.yml
     with:
       instance_path: examples/instance
       start_images: false
       require_rules: false
 
-  # The only check the `main` ruleset should require. A skipped job passes only when verdict said not to run; only a
-  # run that ran every job records its tree (scripts/ci-verdict.sh).
+  # The only check the `main` ruleset should require. A skipped job passes only when verdict said not to run its
+  # group (LIGHT by run, HEAVY by full); only a run that ran every job records its tree (scripts/ci-verdict.sh).
   ci-gate:
     name: CI Gate
     if: always()
@@ -408,7 +410,7 @@ jobs:
           persist-credentials: false
       - name: Upstream results
         run: |
-          echo "verdict: ${{ needs.verdict.result }} (run: ${{ needs.verdict.outputs.run }})"
+          echo "verdict: ${{ needs.verdict.result }} (run: ${{ needs.verdict.outputs.run }}, full: ${{ needs.verdict.outputs.full }})"
           echo "lint:    ${{ needs.lint.result }}"
           echo "unit:    ${{ needs.unit.result }}"
           echo "policy:  ${{ needs.policy.result }}"
@@ -421,15 +423,23 @@ jobs:
           echo "tenant-stack: ${{ needs.tenant-stack.result }}"
           echo "check-mode:   ${{ needs.check-mode.result }}"
           echo "check-instance: ${{ needs.check-instance.result }}"
-      - name: Every job passed, or verdict said not to run and none failed
+      - name: Every job passed, or verdict said not to run its group and none of it failed
         env:
+          VERDICT: ${{ needs.verdict.result }}
           RUN: ${{ needs.verdict.outputs.run }}
-          RESULTS: ${{ join(needs.*.result, ' ') }}
+          FULL: ${{ needs.verdict.outputs.full }}
+          LIGHT: ${{ needs.lint.result }} ${{ needs.unit.result }}
+          HEAVY: >-
+            ${{ needs.policy.result }} ${{ needs.tools.result }} ${{ needs.secrets.result }} ${{ needs.caddy-image.result }}
+            ${{ needs.caddy.result }} ${{ needs.sso-stack.result }} ${{ needs.beszel-oidc.result }} ${{ needs.tenant-stack.result }}
+            ${{ needs.check-mode.result }} ${{ needs.check-instance.result }}
         run: |
           # shellcheck disable=SC2086  # one result per word
-          scripts/ci-verdict.sh gate "$RUN" $RESULTS
+          scripts/ci-verdict.sh gate "$RUN" "$VERDICT" $LIGHT
+          # shellcheck disable=SC2086  # one result per word
+          scripts/ci-verdict.sh gate "$FULL" "$VERDICT" $HEAVY
       - id: name
-        if: needs.verdict.outputs.run == 'true'
+        if: needs.verdict.outputs.run == 'true' && needs.verdict.outputs.full == 'true'
         env:
           TREE: ${{ needs.verdict.outputs.tree }}
         run: |
@@ -437,7 +447,7 @@ jobs:
           echo "name=$(scripts/ci-verdict.sh name "$TREE")" >> "$GITHUB_OUTPUT"
           echo "$TREE" > "$RUNNER_TEMP/tree"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
-        if: needs.verdict.outputs.run == 'true'
+        if: needs.verdict.outputs.run == 'true' && needs.verdict.outputs.full == 'true'
         with:
           name: ${{ steps.name.outputs.name }}
           path: ${{ runner.temp }}/tree

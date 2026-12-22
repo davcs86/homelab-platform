@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Checks scripts/ci-verdict.sh against a fake gh that applies each call's --jq with the real jq to GitHub-shaped answers:
 which run a push believes (and that any doubt means "not passed"), the gate's decisions, which changes are documentation
-only (on git repositories made here), and ci.yml's verdict step, run as written on such a repository."""
+only (on git repositories made here), and ci.yml's verdict step, run as written on such a repository, and its gate step."""
 import json
 import shutil
 import subprocess
@@ -309,6 +309,7 @@ class DocsOnly(Repo):
 class VerdictStep(Repo):
     """ci.yml's verdict step, as written, on a repository made here: what it writes to GITHUB_OUTPUT and why."""
     STEP = yaml.safe_load((ROOT / CI).read_text())["jobs"]["verdict"]["steps"][1]
+    ALL, DOCS_ONLY, NOTHING = ("run=true", "full=true", ""), ("run=true", "full=false"), ("run=false", "full=false")
 
     def step(self, event, before="", held=None):
         head, tree = self.git(self.repo, "rev-parse", "HEAD"), self.git(self.repo, "rev-parse", "HEAD^{tree}")
@@ -319,9 +320,9 @@ class VerdictStep(Repo):
                        DOCS=self.STEP["env"]["DOCS"], GITHUB_OUTPUT=str(out), GITHUB_STEP_SUMMARY=str(summary))
         r = subprocess.run(["bash", "--noprofile", "--norc", "-e", "-c", self.STEP["run"]], cwd=self.repo, env=env, capture_output=True, text=True, check=False)
         self.assertEqual(r.returncode, 0, r.stderr)
-        tree_line, run_line = out.read_text().splitlines()
+        tree_line, run_line, full_line = out.read_text().splitlines()
         self.assertEqual(tree_line, f"tree={tree}")
-        return run_line, summary.read_text()
+        return run_line, full_line, summary.read_text()
 
     def passed(self, head, tree, **changed):
         """The tree's artifact is of a green run of the head of the pull request merged as this commit."""
@@ -340,10 +341,13 @@ class VerdictStep(Repo):
         self.assertNotIn("${{", self.STEP["run"])
 
     def test_a_push_of_a_tree_the_merged_pull_requests_run_passed_runs_nothing(self):
-        self.commit("code", {"roles/b.yml": "b2"})
-        run, why = self.step("push", self.base, self.passed)
-        self.assertEqual(run, "run=false")
-        self.assertIn("already passed in https://example/runs/7: every job but CI Gate is skipped.", why)
+        for case, changes in (("code", {"roles/b.yml": "b2"}), ("documentation", {"docs/new.md": "n"})):
+            with self.subTest(case):
+                self.commit(case, changes)
+                *answer, why = self.step("push", self.base, self.passed)
+                self.assertEqual(tuple(answer), self.NOTHING)
+                self.assertIn("already passed in https://example/runs/7: every job but CI Gate is skipped.", why)
+                self.assertNotIn("Only documentation", why)
 
     def test_a_push_runs_when_the_run_that_passed_its_tree_is_not_the_merged_pull_requests(self):
         self.commit("code", {"roles/b.yml": "b2"})
@@ -353,47 +357,88 @@ class VerdictStep(Repo):
                               ("an answer that is no run's URL", {"runs": [{**run_(), "html_url": None}]}),
                               ("GitHub does not answer", {"fail": ["artifacts", "pulls", "pushes"]})):
             with self.subTest(case):
-                self.assertEqual(self.step("push", self.base, lambda head, tree, c=changed: self.passed(head, tree, **c)), ("run=true", ""))
+                self.assertEqual(self.step("push", self.base, lambda head, tree, c=changed: self.passed(head, tree, **c)), self.ALL)
 
-    def test_a_documentation_only_push_runs_nothing_only_onto_a_commit_whose_own_push_ran_green(self):
+    def test_a_documentation_only_push_runs_lint_and_unit_alone_only_onto_a_commit_whose_own_push_ran_green(self):
         self.commit("docs", {"docs/new.md": "n", "README.md": "2"})
         green = run_(9, head=self.base, event="push", branch="main")
-        run, why = self.step("push", self.base, lambda head, tree: world(artifacts=[], pushes=[green]))
-        self.assertEqual(run, "run=false")
-        self.assertIn(f"Only documentation changed since `{self.base}`, which passed in https://example/runs/9", why)
+        *answer, why = self.step("push", self.base, lambda head, tree: world(artifacts=[], pushes=[green]))
+        self.assertEqual(tuple(answer), self.DOCS_ONLY)
+        self.assertEqual(why, f"Only documentation changed since `{self.base}`, which passed in https://example/runs/9: only lint and unit run.\n")
         for case, pushes in (("never ran", []), ("failed", [run_(9, head=self.base, event="push", branch="main", conclusion="failure")]),
                              ("green for another commit", [run_(9, head=OTHER, event="push", branch="main")])):
             with self.subTest(case):
-                self.assertEqual(self.step("push", self.base, lambda head, tree, p=pushes: world(artifacts=[], pushes=p)), ("run=true", ""))
+                self.assertEqual(self.step("push", self.base, lambda head, tree, p=pushes: world(artifacts=[], pushes=p)), self.ALL)
 
     def test_a_push_that_changes_code_runs_whatever_ran_before(self):
         self.commit("mixed", {"docs/new.md": "n", "roles/b.yml": "b2"})
         green = run_(9, head=self.base, event="push", branch="main")
-        self.assertEqual(self.step("push", self.base, lambda head, tree: world(artifacts=[], pushes=[green])), ("run=true", ""))
-        self.assertEqual(self.step("push", "0" * 40), ("run=true", ""))
-        self.assertEqual(self.step("push", ""), ("run=true", ""))
+        self.assertEqual(self.step("push", self.base, lambda head, tree: world(artifacts=[], pushes=[green])), self.ALL)
+        self.assertEqual(self.step("push", "0" * 40), self.ALL)
+        self.assertEqual(self.step("push", ""), self.ALL)
 
-    def test_a_documentation_only_pull_request_runs_nothing_and_asks_github_nothing(self):
+    def test_a_documentation_only_pull_request_runs_lint_and_unit_alone_and_asks_github_nothing(self):
         self.merge({"docs/new.md": "n", "CLAUDE.md": "2"})
-        run, why = self.step("pull_request")
-        self.assertEqual(run, "run=false")
-        self.assertIn(f"Only documentation changed against `{self.base}`", why)
+        *answer, why = self.step("pull_request", held=self.passed)
+        self.assertEqual(tuple(answer), self.DOCS_ONLY)
+        self.assertEqual(why, f"Only documentation changed against `{self.base}`: only lint and unit run.\n")
         self.assertEqual(self.calls(), [])
 
     def test_any_other_pull_request_runs(self):
         self.merge({"docs/new.md": "n", "roles/b.yml": "b2"})
-        self.assertEqual(self.step("pull_request", held=self.passed), ("run=true", ""))
+        self.assertEqual(self.step("pull_request", held=self.passed), self.ALL)
         self.assertEqual(self.calls(), [])
 
     def test_a_pull_request_whose_commit_is_no_merge_commit_runs(self):
         """Its first parent is then not the base: the commits before the last may have changed anything."""
         self.commit("code", {"roles/b.yml": "b2"})
         self.commit("docs", {"docs/new.md": "n"})
-        self.assertEqual(self.step("pull_request"), ("run=true", ""))
+        self.assertEqual(self.step("pull_request"), self.ALL)
 
     def test_a_dispatched_run_runs_whatever_its_commit(self):
         self.merge({"docs/new.md": "n"})
-        self.assertEqual(self.step("workflow_dispatch", self.base, self.passed), ("run=true", ""))
+        self.assertEqual(self.step("workflow_dispatch", self.base, self.passed), self.ALL)
+        self.assertEqual(self.calls(), [])
+
+
+class GateStep(Fake):
+    """Review focus: ci.yml's gate step, as written. A skipped job passes only when verdict said not to run its group:
+    lint and unit by run, the rest by full."""
+    STEP = yaml.safe_load((ROOT / CI).read_text())["jobs"]["ci-gate"]["steps"][2]
+
+    def gate(self, run, full, light, heavy, verdict="success"):
+        env = self.env(world(), VERDICT=verdict, RUN=run, FULL=full, LIGHT=light, HEAVY=heavy)
+        r = subprocess.run(["bash", "--noprofile", "--norc", "-e", "-c", self.STEP["run"]], cwd=ROOT, env=env, capture_output=True, text=True, check=False)
+        return r.returncode
+
+    def test_the_gate_step(self):
+        self.assertNotIn("${{", self.STEP["run"])
+        ok, skip = "success success", "skipped skipped"
+        for case, want, args in (
+                ("every job passed", 0, ("true", "true", ok, ok)),
+                ("a tree that had passed: nothing ran", 0, ("false", "false", skip, skip)),
+                ("documentation only: lint and unit passed, the rest skipped", 0, ("true", "false", ok, skip)),
+                ("documentation only, lint skipped", 1, ("true", "false", "skipped success", skip)),
+                ("documentation only, unit skipped", 1, ("true", "false", "success skipped", skip)),
+                ("documentation only, unit failed", 1, ("true", "false", "success failure", skip)),
+                ("documentation only, lint cancelled", 1, ("true", "false", "cancelled success", skip)),
+                ("documentation only, yet another job failed", 1, ("true", "false", ok, "failure skipped")),
+                ("documentation only, yet another job was cancelled", 1, ("true", "false", ok, "skipped cancelled")),
+                ("a full run, another job skipped", 1, ("true", "true", ok, "success skipped")),
+                ("a full run, another job failed", 1, ("true", "true", ok, "success failure")),
+                ("a full run, lint skipped", 1, ("true", "true", "skipped success", ok)),
+                ("a full run, unit failed", 1, ("true", "true", "success failure", ok)),
+                ("a tree that had passed, yet lint failed", 1, ("false", "false", "failure skipped", skip)),
+                ("a tree that had passed, yet another job failed", 1, ("false", "false", skip, "skipped failure")),
+                ("the run was cancelled", 1, ("true", "true", "cancelled cancelled", "cancelled cancelled")),
+                ("verdict failed, so neither answer is given", 1, ("", "", skip, skip, "failure")),
+                ("verdict was cancelled", 1, ("", "", skip, skip, "cancelled")),
+                ("verdict was skipped", 1, ("", "", skip, skip, "skipped")),
+                ("verdict failed after giving its answers", 1, ("false", "false", skip, skip, "failure")),
+                ("verdict gave run alone", 1, ("true", "", ok, ok)),
+                ("verdict gave full alone", 1, ("", "true", ok, ok))):
+            with self.subTest(case):
+                self.assertEqual(self.gate(*args), want)
         self.assertEqual(self.calls(), [])
 
 

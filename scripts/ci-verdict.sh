@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# ci-verdict.sh: whether a CI run has anything to run (ci.yml's verdict and ci-gate jobs). It is run in the checkout it
+# ci-verdict.sh: what a CI run has to run (ci.yml's verdict and ci-gate jobs). It is run in the checkout it
 # judges, of the repository GITHUB_REPOSITORY names, whose CI is .github/workflows/ci.yml with a gate named CI Gate.
 #   ci-verdict.sh name <tree>   prints the name of the artifact a run uploads once every job of it passed <tree>
 #   ci-verdict.sh find <tree>   prints the URL of a run that passed <tree>, or nothing
-#   ci-verdict.sh gate <run> <result>...   fails unless every job passed, or the verdict said not to run and none failed
+#   ci-verdict.sh gate <run> <result>...   fails unless every job passed, or <run> is false (the verdict said not to run
+#                                          these jobs), none failed and one, the verdict itself, passed
 #   ci-verdict.sh docs-only <base> <path>...   exits 0 when HEAD differs from commit <base> in documentation only, else 1:
 #                                              a <path> ending in / is a directory, any other is one file
 #   ci-verdict.sh green-push <commit>   prints the URL of a green ci.yml run of <commit>'s push to main, or nothing

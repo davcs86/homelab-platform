@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """ci.yml's jobs: every test script under scripts/ is named in it or in the stated exceptions, the linters (scripts/lint.sh
 only) and the suites run in two jobs, each Docker suite in its own, Caddy is built in one job and loaded by those that
-run it, every job but verdict and CI Gate runs only when verdict says so, and CI Gate waits for every other job, takes a
-skipped one as passed only then, and records the tree of a run that ran."""
+run it, every job but verdict and CI Gate runs only when verdict says so for its group (lint and unit by run, the rest by
+full), and CI Gate waits for every other job, takes a skipped one as passed only when verdict said not to run its group,
+and records the tree only of a run that ran every job."""
 import re
 import sys
 import unittest
@@ -22,7 +23,9 @@ JOBS = yaml.safe_load(TEXT)["jobs"]
 NOT_IN_CI = {"owner-strings-test.py": "scripts/check-instance.sh, on an instance that carries owner-strings.txt"}
 TEST = re.compile(r"scripts/([A-Za-z0-9_-]+-test\.[a-z]+)")
 CHECKOUT = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
-RAN = "needs.verdict.outputs.run == 'true'"
+RUN, FULL = "needs.verdict.outputs.run == 'true'", "needs.verdict.outputs.full == 'true'"
+LIGHT = ("lint", "unit")  # these read the documentation, so only a tree that already passed skips them
+RESULT = re.compile(r"\$\{\{ needs\.([a-z-]+)\.result \}\}")
 
 
 def runs(job):
@@ -87,17 +90,18 @@ class Verdict(unittest.TestCase):
         verdict = JOBS["verdict"]
         self.assertFalse({"needs", "if"} & set(verdict))
         self.assertEqual(verdict["permissions"], {"actions": "read", "contents": "read", "pull-requests": "read"})
-        self.assertEqual(verdict["outputs"], {"tree": "${{ steps.verdict.outputs.tree }}", "run": "${{ steps.verdict.outputs.run }}"})
+        self.assertEqual(verdict["outputs"], {"tree": "${{ steps.verdict.outputs.tree }}", "run": "${{ steps.verdict.outputs.run }}",
+                                              "full": "${{ steps.verdict.outputs.full }}"})
         checkout, step = verdict["steps"]
         self.assertEqual(checkout, {"uses": CHECKOUT, "with": {"fetch-depth": 2, "persist-credentials": False}})  # a merge commit and its base
         self.assertEqual(step["id"], "verdict")
 
-    def test_every_other_job_runs_only_when_verdict_says_so(self):
+    def test_every_other_job_runs_only_when_verdict_says_so_for_its_group(self):
         """A job with no such condition would run on a tree verdict skipped, and one that needs no verdict cannot read it."""
         for name, job in JOBS.items():
             if name not in ("verdict", "ci-gate"):
                 with self.subTest(job=name):
-                    self.assertEqual(job["if"], RAN)
+                    self.assertEqual(job["if"], RUN if name in LIGHT else FULL)
                     self.assertIn("verdict", [job["needs"]] if isinstance(job["needs"], str) else job["needs"])
 
 
@@ -111,15 +115,23 @@ class Gate(unittest.TestCase):
         for job in gate["needs"]:
             with self.subTest(job=job):
                 self.assertIn(f"${{{{ needs.{job}.result }}}}", echo["run"])
-        self.assertEqual(decide["env"], {"RUN": "${{ needs.verdict.outputs.run }}", "RESULTS": "${{ join(needs.*.result, ' ') }}"})
-        self.assertEqual([line for line in decide["run"].splitlines() if not line.startswith("#")], ['scripts/ci-verdict.sh gate "$RUN" $RESULTS'])
+        env = decide["env"]
+        self.assertEqual({k: env[k] for k in ("VERDICT", "RUN", "FULL")}, {"VERDICT": "${{ needs.verdict.result }}", "RUN": "${{ needs.verdict.outputs.run }}",
+                                                                           "FULL": "${{ needs.verdict.outputs.full }}"})
+        self.assertEqual(set(env), {"VERDICT", "RUN", "FULL", "LIGHT", "HEAVY"})
+        self.assertEqual(env["LIGHT"], " ".join(f"${{{{ needs.{job}.result }}}}" for job in LIGHT))
+        heavy = RESULT.findall(env["HEAVY"])  # each job is judged in the group its own condition reads
+        self.assertEqual(sorted(heavy), sorted(set(JOBS) - {"verdict", "ci-gate", *LIGHT}))
+        self.assertEqual(RESULT.sub("", env["HEAVY"]).split(), [])
+        self.assertEqual([line for line in decide["run"].splitlines() if not line.startswith("#")],
+                         ['scripts/ci-verdict.sh gate "$RUN" "$VERDICT" $LIGHT', 'scripts/ci-verdict.sh gate "$FULL" "$VERDICT" $HEAVY'])
         for step in (echo, decide):  # neither is skipped, whatever came before
             self.assertNotIn("if", step)
 
-    def test_only_a_run_that_ran_records_its_tree_and_only_the_tree_it_checked_out(self):
-        """A skipped run passed nothing itself: its tree's record would let a later push skip on a run that never ran."""
+    def test_only_a_run_that_ran_every_job_records_its_tree_and_only_the_tree_it_checked_out(self):
+        """The record lets a later push run nothing: a run that skipped any job, a documentation-only one included, writes none."""
         name, upload = JOBS["ci-gate"]["steps"][3:]
-        self.assertEqual((name["if"], upload["if"]), (RAN, RAN))
+        self.assertEqual((name["if"], upload["if"]), (f"{RUN} && {FULL}",) * 2)
         self.assertEqual(name["env"], {"TREE": "${{ needs.verdict.outputs.tree }}"})
         self.assertEqual(name["run"].splitlines(), ['test "$TREE" = "$(git rev-parse \'HEAD^{tree}\')"',
                                                     'echo "name=$(scripts/ci-verdict.sh name "$TREE")" >> "$GITHUB_OUTPUT"',
