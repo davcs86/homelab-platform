@@ -19,6 +19,8 @@ on the run's **Summary** page.
 - **node-admin → `remove-device`** with the device name or ID: removes it and its key immediately; it must
   re-register to return.
 - **node-admin → `force-reauth`**: forces re-authentication but keeps the record.
+- Both ask for the device a second time in `confirm`, exactly as typed in `device`. A first job with no secret and no
+  approval compares the two and also refuses an unknown action; anything else stops the run there.
 - Lost admin device: also remove its key from `admin_ssh_public_keys` and run **deploy**.
 - New admin device: add its public key to `admin_ssh_public_keys` (keep the others: the list is applied exactly) and run **deploy**. The database host and the app VMs take the change on their next **db-host** / **app-host** run.
 

@@ -34,6 +34,10 @@ on:
         description: "set-tags / force-reauth / remove-device: device name or ID (see list-devices)"
         type: string
         default: ""
+      confirm:
+        description: "force-reauth / remove-device: the value of device, typed a second time"
+        type: string
+        default: ""
       tags:
         description: "set-tags, or optional on approve-device for servers (tag: prefix optional)"
         type: string
@@ -79,7 +83,47 @@ on:
         default: ""
 
 jobs:
+  # No environment and no secret: an unknown action or an unconfirmed removal ends the run before a secret is read.
+  confirm:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: platform
+    env:
+      PLATFORM_INSTANCE_DIR: ../${{ inputs.instance_path }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository || github.repository }}
+          ref: ${{ job.workflow_sha || 'unresolved-platform-commit' }}
+          path: platform
+          persist-credentials: false
+      - name: The action is known, and a device that loses its key was typed twice
+        env:
+          ACTION: ${{ inputs.action }}
+          DEVICE: ${{ inputs.device }}
+          CONFIRM: ${{ inputs.confirm }}
+        run: |
+          case "$ACTION" in
+            list-devices | approve-device | set-tags | mint-ci-key | mint-key | pin-host-key | diagnose-boot) ;;
+            force-reauth | remove-device)
+              if [ -z "$DEVICE" ] || [ "$CONFIRM" != "$DEVICE" ]; then
+                echo "::error::$ACTION needs the device in 'device' and the same text in 'confirm'; nothing ran."
+                exit 1
+              fi ;;
+            *)
+              echo "::error::action is not one the action input's description lists; nothing ran."
+              exit 1 ;;
+          esac
+
   run:
+    needs: confirm
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     environment: ${{ inputs.environment }}
@@ -179,7 +223,7 @@ jobs:
         run: scripts/runner-tailnet.sh down
       - name: Commit the files the play names
         id: stage
-        if: inputs.action == 'mint-ci-key' || inputs.action == 'mint-key' || inputs.action == 'pin-host-key'
+        if: always() && (inputs.action == 'mint-ci-key' || inputs.action == 'mint-key' || inputs.action == 'pin-host-key')
         env:
           IN_ACTION: ${{ inputs.action }}
         run: |
@@ -198,7 +242,7 @@ jobs:
             commit -m "chore(tailnet): $msg [run ${{ github.run_id }}]"
           echo "changed=true" >> "$GITHUB_OUTPUT"
       - name: Push to main
-        if: steps.stage.outputs.changed == 'true'
+        if: always() && steps.stage.outputs.changed == 'true'
         env:
           STATE_TOKEN: ${{ inputs.state_token_required && secrets.PUSH_TOKEN || '' }}
           STATE_TOKEN_REQUIRED: ${{ inputs.state_token_required }}

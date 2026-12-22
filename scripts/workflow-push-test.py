@@ -125,6 +125,10 @@ class Wiring(unittest.TestCase):
         self.assertEqual(step_by_id("deploy", "stage")["if"], "always()")
         self.assertIn("always()", push_step("deploy")["if"])
 
+    def test_node_admin_still_commits_what_a_minting_action_wrote_after_a_failed_step(self):
+        self.assertEqual(step_by_id("node-admin", "stage")["if"], f"always() && ({COMMITS})")
+        self.assertEqual(push_step("node-admin")["if"], "always() && steps.stage.outputs.changed == 'true'")
+
     def test_the_platforms_tree_is_checked_last_and_names_paths_only(self):
         for name in PUSHERS:
             last = steps(name)[-1]

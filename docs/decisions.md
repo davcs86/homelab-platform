@@ -203,6 +203,10 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
     or have to become repository secrets and lose the reviewer gate).
   - **`deploy` asks for the edge host's name** (`confirm`), checked in a first job that has no environment and reads no
     secret; every other job needs it. The name comes from the instance's inventory, never from the workflow.
+  - **`node-admin` asks for the device twice before `force-reauth` or `remove-device`** (`confirm` equal to `device`), in a
+    first job with no environment and no secret that also refuses an unknown action, so neither costs an approval or a
+    tailnet join. Nothing without a secret can list headscale's devices, so the check is the typed text, not a lookup.
+    The input is optional: a caller that does not pass it keeps every other action. `scripts/callers-test.py` holds both.
   - **Mode `plan` is its own job, not a flag on the deploy job** (stage 4, task 2). It runs `site.yml --check --diff`
     and nothing else, references only the SSH key and the SOPS key, has `contents: read` and no step that commits; the
     deploy job is skipped in that mode. A flag on the deploy job would have left the DigitalOcean token, the state token

@@ -348,6 +348,66 @@ class Confirm(unittest.TestCase):
             self.assertNotEqual(self.confirm(copy, edge).returncode, 0)
 
 
+class NodeAdminConfirm(unittest.TestCase):
+    """Review focus: an unknown action, or a removal whose device was not typed twice, stops the run before any secret is used."""
+
+    STEP = "The action is known, and a device that loses its key was typed twice"
+    ACTIONS = ("list-devices", "approve-device", "set-tags", "force-reauth", "remove-device", "mint-ci-key", "mint-key", "pin-host-key",
+               "diagnose-boot")
+    DESTRUCTIVE = ("force-reauth", "remove-device")
+
+    def test_node_admin_confirms_before_any_secret(self):
+        doc = workflow("platform-node-admin.yml")
+        jobs = doc["jobs"]
+        job = jobs["confirm"]
+        self.assertEqual(list(jobs), ["confirm", "run"])
+        self.assertNotIn("environment", job)
+        self.assertNotIn("needs", job)
+        self.assertEqual(job["permissions"], {"contents": "read"})
+        self.assertNotIn("secrets", yaml.safe_dump(job))
+        self.assertEqual([s.get("name", s.get("uses")) for s in job["steps"]], [CHECKOUT, CHECKOUT, self.STEP])
+        self.assertEqual(job["steps"][2]["env"], {"ACTION": "${{ inputs.action }}", "DEVICE": "${{ inputs.device }}",
+                                                  "CONFIRM": "${{ inputs.confirm }}"})
+        self.assertNotIn("${{", job["steps"][2]["run"])
+        self.assertNotIn("if", job["steps"][2])
+        self.assertEqual(jobs["run"]["needs"], "confirm")
+        self.assertNotIn("if", jobs["run"])
+        inputs = doc[True]["workflow_call"]["inputs"]  # optional: a caller that does not pass it keeps every other action
+        self.assertEqual((inputs["confirm"]["type"], inputs["confirm"]["default"]), ("string", ""))
+        self.assertNotIn("required", inputs["confirm"])
+        self.assertEqual(inputs["action"]["description"], ", ".join(self.ACTIONS[:-1]) + " or " + self.ACTIONS[-1])
+        play = yaml.safe_load((ROOT / "playbooks/node-admin.yml").read_text())[1]  # diagnose-boot is the workflow's own
+        self.assertEqual([*play["vars"]["_actions"], "diagnose-boot"], list(self.ACTIONS))
+
+    def confirm(self, action, device="", typed=""):
+        script = workflow("platform-node-admin.yml")["jobs"]["confirm"]["steps"][2]["run"]
+        return subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", script], cwd=ROOT,
+                              env=child_env({"ACTION": action, "DEVICE": device, "CONFIRM": typed}), capture_output=True, text=True, check=False)
+
+    def test_only_a_device_typed_twice_loses_its_key(self):
+        for action in self.DESTRUCTIVE:
+            r = self.confirm(action, "phone", "phone")
+            self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "", ""), action)
+            for device, typed in (("phone", ""), ("", ""), ("", "phone"), ("phone", "Phone"), ("phone", "phone "), ("phone", "*"),
+                                  ("phone", "yes"), ("3", "phone"), ("phone", "phone\nphone")):
+                with self.subTest(action=action, device=device, typed=typed):
+                    r = self.confirm(action, device, typed)
+                    self.assertEqual((r.returncode, r.stdout, r.stderr),
+                                     (1, f"::error::{action} needs the device in 'device' and the same text in 'confirm'; nothing ran.\n", ""))
+
+    def test_the_other_actions_need_no_confirmation_and_an_unknown_one_never_passes(self):
+        for action in self.ACTIONS:
+            if action not in self.DESTRUCTIVE:
+                for device, typed in (("", ""), ("phone", ""), ("phone", "other")):
+                    r = self.confirm(action, device, typed)
+                    self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "", ""), action)
+        for action in ("", "destroy", "remove-device ", "REMOVE-DEVICE", "list-devices\nremove-device", "*"):
+            with self.subTest(action=action):
+                r = self.confirm(action, "phone", "phone")
+                self.assertEqual(r.returncode, 1, r.stdout)
+                self.assertEqual(r.stdout, "::error::action is not one the action input's description lists; nothing ran.\n")
+
+
 class Credentials(unittest.TestCase):
     """Review focus: a job that is missing a secret stops before a key file or GITHUB_ENV is written, naming the secret only."""
 
