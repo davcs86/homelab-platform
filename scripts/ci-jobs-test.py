@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""ci.yml's jobs: every test script under scripts/ is named in it or in the stated exceptions, the linters and the suites
-run in two jobs, and CI Gate waits for every other job."""
+"""ci.yml's jobs: every test script under scripts/ is named in it or in the stated exceptions, the linters (scripts/lint.sh
+only) and the suites run in two jobs, and CI Gate waits for every other job."""
 import re
 import sys
 import unittest
@@ -37,6 +37,7 @@ class Suites(unittest.TestCase):
 
     def test_lint_runs_no_suite_and_unit_runs_them_without_bytecode(self):
         self.assertEqual(TEST.findall(runs("lint")), [])
+        self.assertEqual(runs("lint").split(), ["pip", "install", "-r", "requirements.txt", "scripts/install-collections.sh", "scripts/lint.sh"])
         self.assertTrue(TEST.findall(runs("unit")))
         self.assertEqual(JOBS["unit"]["env"]["PYTHONDONTWRITEBYTECODE"], "1")
         for job in ("lint", "unit"):

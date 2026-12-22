@@ -32,16 +32,8 @@ jobs:
       - run: pip install -r requirements.txt
       - uses: ./.github/actions/instance
       - run: scripts/install-collections.sh
-      - name: yamllint
-        run: yamllint -s .
-      - name: ansible-lint
-        run: ansible-lint
-      - name: Syntax check every playbook
-        run: for p in playbooks/*.yml; do ansible-playbook --syntax-check "$p"; done
-      - name: shellcheck
-        run: shellcheck scripts/*.sh
-      - name: actionlint on the workflows (pinned in versions.yml, checksum-verified)
-        run: scripts/lint-workflows.sh
+      - name: yamllint, ansible-lint, every playbook's syntax, shellcheck, the pinned actionlint (all run; any failure fails)
+        run: scripts/lint.sh
 
   unit:
     runs-on: ubuntu-24.04

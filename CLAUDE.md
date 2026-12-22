@@ -88,6 +88,11 @@ Read only the row that matches the task.
 | What each secret file holds | `instance/secrets/README.md` |
 | A workflow fails to push to `main` (GH013); the commit-back token and ruleset bypass | `docs/runbooks/github-push-token.md` |
 
+## Commands
+
+- `scripts/lint.sh` runs every linter of CI's `lint` job, and is that job's only step: run it before pushing. It needs
+  `requirements.txt` and the collections installed (`scripts/install-collections.sh`), `shellcheck` on `PATH`, and the network.
+
 ## Teardown
 
 If a change alters behaviour a doc above describes, update that doc in the same PR, and re-read every doc you
