@@ -256,6 +256,9 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
   the home example is encrypted to it. Three secret guards name both directories: `history-scan.sh` (and its test), and the
   recipient check in `ci.yml`. `tenant-stack-test.py`'s `Core` runs site.yml's secrets and model pre_tasks and the stack role
   as root on the CI runner, skipping the `public_names` tasks, then holds all six core services healthy without restarts.
+  In CI the `caddy-image` job builds Caddy once and the `caddy` and `tenant-stack` jobs load it, so `Core` also skips the
+  role's `caddy_build` task (`TENANT_STACK_TEST_CADDY_LOADED=1`) and asserts instead that the compose file the role wrote
+  asks for that job's build: the same Dockerfile, build arguments and image name. Without the flag the role builds.
 - **Owner strings are searched for, not remembered** (stage 3, task 3). `scripts/owner-strings-test.py` reads
   `<instance>/owner-strings.txt` and fails on a tracked file outside `instance/`, the home side and `scripts/owner-instance-test.py`
   that matches, Markdown included (task 6: the specs, plans, handoffs, the commsgun, happybabytracker and SSO runbooks and

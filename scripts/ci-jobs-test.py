@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """ci.yml's jobs: every test script under scripts/ is named in it or in the stated exceptions, the linters (scripts/lint.sh
-only) and the suites run in two jobs, and CI Gate waits for every other job."""
+only) and the suites run in two jobs, each Docker suite in its own, Caddy is built in one job and loaded by those that
+run it, and CI Gate waits for every other job."""
 import re
 import sys
 import unittest
@@ -42,6 +43,40 @@ class Suites(unittest.TestCase):
         self.assertEqual(JOBS["unit"]["env"]["PYTHONDONTWRITEBYTECODE"], "1")
         for job in ("lint", "unit"):
             self.assertNotIn("needs", JOBS[job], job)
+
+
+class Docker(unittest.TestCase):
+    def test_each_docker_suite_runs_in_its_own_job(self):
+        for job, suites in (("sso-stack", ["sso-stack-test.py"]), ("beszel-oidc", ["beszel-oidc-test.py"]),
+                            ("tenant-stack", ["tenant-stack-test.py"]), ("check-mode", ["check-mode-test.py", "plan-report-test.py"])):
+            with self.subTest(job=job):
+                self.assertEqual(TEST.findall(runs(job)), suites)
+
+    def test_one_job_builds_caddy_and_the_jobs_that_run_it_load_that_image(self):
+        self.assertEqual([j for j in JOBS if "docker build" in runs(j)], ["caddy-image"])
+        self.assertNotIn("needs", JOBS["caddy-image"])
+        (upload,) = [s for s in JOBS["caddy-image"]["steps"] if str(s.get("uses", "")).startswith("actions/upload-artifact@")]
+        self.assertEqual((upload["with"]["name"], upload["with"]["path"], upload["with"]["if-no-files-found"]),
+                         ("edge-caddy", "${{ runner.temp }}/edge-caddy.tar", "error"))
+        self.assertIn('docker save -o "$RUNNER_TEMP/edge-caddy.tar" ', runs("caddy-image"))
+        self.assertEqual(sorted(j for j in JOBS if "docker load" in runs(j)), ["caddy", "tenant-stack"])
+        for job in ("caddy", "tenant-stack"):
+            with self.subTest(job=job):
+                self.assertEqual(JOBS[job]["needs"], "caddy-image")
+                steps = JOBS[job]["steps"]
+                (download,) = [s for s in steps if str(s.get("uses", "")).startswith("actions/download-artifact@")]
+                self.assertEqual(download["with"], {"name": "edge-caddy", "path": "${{ runner.temp }}"})
+                (load,) = [s for s in steps if "docker load" in s.get("run", "")]
+                self.assertEqual(load["run"], 'docker load -i "$RUNNER_TEMP/edge-caddy.tar"')
+                self.assertEqual(steps.index(load), steps.index(download) + 1)
+                first_use = next(i for i, s in enumerate(steps) if "edge-caddy:ci" in s.get("run", "") or "-test.py" in s.get("run", ""))
+                self.assertLess(steps.index(load), first_use)
+
+    def test_the_core_start_test_is_told_the_image_is_loaded(self):
+        (step,) = [s for s in JOBS["tenant-stack"]["steps"] if "tenant-stack-test.py" in s.get("run", "")]
+        self.assertEqual(step["env"], {"TENANT_STACK_TEST_REQUIRE_DOCKER": "1", "TENANT_STACK_TEST_CADDY_LOADED": "1"})
+        tagged = [t["name"] for t in yaml.safe_load((ROOT / "roles/stack/tasks/main.yml").read_text()) if "caddy_build" in t.get("tags", [])]
+        self.assertEqual(tagged, ["Build the Caddy image (needed to validate the Caddyfile)"])
 
 
 class Gate(unittest.TestCase):
