@@ -7,7 +7,7 @@ repo_root="$(cd "$(dirname "$0")/.." && pwd)"
 # shellcheck source=scripts/instance.sh
 . "$repo_root/scripts/instance.sh"
 policy="${1:-$EDGE_POLICY_FILE}"
-image="$(awk -F'"' '/^headscale_image:/{print $2}' "$EDGE_CORE_VERSIONS")"
+image="$("$repo_root/scripts/pin.sh" headscale_image)"
 # The instance's headscale users; tagged nodes belong to the first member of group:admins.
 users="$(python3 -c 'import sys, yaml; print(" ".join(yaml.safe_load(open(sys.argv[1]))["headscale_users"]))' "$EDGE_VARS_DIR/main.yml")"
 admin="$(python3 "$repo_root/scripts/hujson2json.py" "$policy" groups | python3 -c 'import json, sys; print(json.load(sys.stdin)["groups"]["group:admins"][0].rstrip("@"))')"

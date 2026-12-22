@@ -48,6 +48,8 @@ jobs:
         run: python3 scripts/workflow-push-test.py
       - name: Callers and called workflows (thin callers at one commit, two trees, confirm before any secret, the actions' paths)
         run: python3 scripts/callers-test.py
+      - name: scripts/pin.sh, the one shell reader of versions.yml (shapes read and refused, every pin, no other reader)
+        run: python3 scripts/pin-test.py
       - name: Image-pin bump script and its workflow (offline, fake registry, git and gh)
         run: python3 scripts/bump-image-pin-test.py
       - name: Platform bump script and its workflow (offline, fake gh, git without a remote)
@@ -180,15 +182,12 @@ jobs:
       - run: scripts/install-collections.sh
       - name: Build Caddy with pinned plugins
         run: |
-          v=versions.yml
-          docker build \
-            --build-arg CADDY_BUILDER_IMAGE="$(grep '^caddy_builder_image:' $v | cut -d'"' -f2)" \
-            --build-arg CADDY_RUNTIME_IMAGE="$(grep '^caddy_runtime_image:' $v | cut -d'"' -f2)" \
-            --build-arg CADDY_VERSION="$(grep '^caddy_version:' $v | cut -d'"' -f2)" \
-            --build-arg CADDY_GO_TOOLCHAIN="$(grep '^caddy_go_toolchain:' $v | awk '{print $2}')" \
-            --build-arg CADDY_DNS_DESEC_VERSION="$(grep '^caddy_dns_desec_version:' $v | awk '{print $2}')" \
-            --build-arg CADDY_RATELIMIT_COMMIT="$(grep '^caddy_ratelimit_commit:' $v | awk '{print $2}')" \
-            -t edge-caddy:ci roles/stack/files/caddy
+          args=()
+          for k in caddy_builder_image caddy_runtime_image caddy_version caddy_go_toolchain caddy_dns_desec_version caddy_ratelimit_commit; do
+            v="$(scripts/pin.sh "$k")"
+            args+=(--build-arg "${k^^}=$v")
+          done
+          docker build "${args[@]}" -t edge-caddy:ci roles/stack/files/caddy
       - name: Validate rendered Caddyfile
         run: |
           python3 scripts/tenant_test_vars.py --out "$RUNNER_TEMP/model.json"

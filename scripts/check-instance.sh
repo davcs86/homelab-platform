@@ -137,7 +137,7 @@ else
 fi
 authelia_validate() {
   local image cfg="$work/authelia"
-  image="$(awk -F'"' '/^authelia_image:/{print $2}' "$EDGE_CORE_VERSIONS")"
+  image="$("$repo_root/scripts/pin.sh" authelia_image)" || return 1
   mkdir -p "$cfg/certs" && cp "$work/render/authelia-config.yml" "$cfg/configuration.yml"
   python3 - "$work/fake-secrets.json" "$cfg" <<'PY' || return 1
 import base64, json, re, secrets, sys

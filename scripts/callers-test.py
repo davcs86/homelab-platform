@@ -93,8 +93,9 @@ class Actions(unittest.TestCase):
     def test_pins_are_read_from_the_actions_own_repository(self):
         for step in ("sops (pinned, checksum-verified)", "tailscale (pinned, checksum-verified)"):
             run = action_step("setup", step)["run"]
-            self.assertIn('versions="$GITHUB_ACTION_PATH/../../../versions.yml"\n', run)
-            self.assertEqual(run.count("versions.yml"), 1, step)
+            self.assertIn('pin="$GITHUB_ACTION_PATH/../../../scripts/pin.sh"\n', run)
+            self.assertEqual(run.count("pin.sh"), 1, step)
+            self.assertNotIn("versions.yml", run, step)
 
     def test_the_instance_lines_resolve_from_a_platform_inside_the_callers_checkout(self):
         """The caller's tree at the root, the platform beneath it in platform/: the instance is the caller's, by either spelling."""
