@@ -41,8 +41,8 @@ public entry point, Gatus, ntfy, twice-daily age backups, a pgBackRest repo. Hum
 3. **No secret in the repo, a log, or a commit message.** Secrets enter only through SOPS (`instance/secrets/`) or GitHub
    secrets; any task that handles one sets `no_log: true`.
 4. **Pin everything** (image by digest, binary by checksum, package by version) in its pin file, and record why in
-   the same change: core pins in `versions.yml` (rows in `docs/versions.md`), the database host's in
-   `roles/db_host/versions.yml` (`docs/versions.md` § Home), tenant images in the instance's
+   the same change: core pins in `versions.yml` (rows in `docs/versions.md`), the home side's in
+   `<github-owner>/homelab-proxmox` `playbooks/group_vars/all/pins.yml`, tenant images in the instance's
    `instance/inventory/group_vars/all/tenant-versions.yml` (rows in `instance/docs/tenant-versions.md`).
 5. **Ansible, plus Terraform for Proxmox guests only.** Terraform creates and destroys the Proxmox LXCs and VMs (stage 6);
    Ansible configures every host, guests included, and drives the DO API through `uri`. No third IaC tool.
@@ -67,8 +67,8 @@ Read only the row that matches the task.
 | Restore headscale; edge unreachable (break glass); stack down after reboot | `docs/runbooks/recovery.md` |
 | Alert setup (healthchecks.io email, ntfy on the phone) | `docs/runbooks/alerts.md` |
 | Beszel hub and agents: add a system, owner login, rotate a token or the superuser password, a rebuilt machine | `docs/runbooks/monitoring.md`, `docs/decisions.md` (Design decisions: "Beszel logs in only by a pre-linked OIDC subject") |
-| Backup host, Proxmox heartbeat, app VM | `docs/runbooks/home-side.md` |
-| Build or change the DB host (PostgreSQL, TimescaleDB, PgBouncer, pgBackRest) | `docs/runbooks/db-host.md`, `playbooks/db.yml` |
+| Backup host, Proxmox heartbeat, app VM | `<github-owner>/homelab-proxmox`: `docs/runbooks/home-side.md` |
+| Build or change the DB host (PostgreSQL, TimescaleDB, PgBouncer, pgBackRest) | `<github-owner>/homelab-proxmox`: `docs/runbooks/db-host.md`, `playbooks/db.yml` |
 | Add a workload (tag, grants, shared Postgres, staging route) | `docs/runbooks/onboard-service.md` |
 | Add, change, retire or roll back an edge tenant (manifest, registry entry, the model and its tests) | `docs/runbooks/onboard-service.md` § Edge tenants, then `scripts/tenant_model.py` and `schemas/`; validate the instance with `scripts/check-instance.sh instance`; the platform's tests (`scripts/tenant-manifest-test.py`, `scripts/tenant-stack-test.py`) run on `examples/instance` |
 | Run the platform's tests; the example instance and its test key; validate an instance | `examples/instance/README.md`, `examples/instance/secrets/TEST-KEY.md`, `scripts/check-instance.sh`; every suite needs `PLATFORM_INSTANCE_DIR=examples/instance` (home-bound tests: `examples/instance-home`) but the one owner-bound exception, `scripts/owner-instance-test.py` (`docs/decisions.md`) |
@@ -82,8 +82,8 @@ Read only the row that matches the task.
 | Why the design is the way it is; traps already hit (ACME, STUN, DNS, Ansible) | `docs/decisions.md` |
 | Patterns between the traps an edit can silently break (pin-line quoting, XFF trust, restart/handler shape, `*.private` four-place wiring, secret-read shapes, apt pin recipe, owner-app seams, the manifest as data) — `EDGE-*` — plus the defects/doc-drift log | `docs/context-constitution.md`, `docs/context-constitution-findings.md` |
 | Changing grants / tags | `instance/policy/policy.hujson`; test with `scripts/check-instance.sh instance` (runs its `tests` block through `scripts/policy-test.sh`) |
-| Deploy a Compose app (xstockstrat or other) to the homelab; build or change an app VM | `docs/runbooks/deploy-compose-app.md`, `templates/app-deploy/`, `playbooks/app.yml` |
-| Set up the local Proxmox host by hand | `docs/runbooks/proxmox-setup.md`, `tools/pve-setup.py` |
+| Deploy a Compose app (xstockstrat or other) to the homelab; build or change an app VM | `<github-owner>/homelab-proxmox`: `docs/runbooks/deploy-compose-app.md`, `templates/app-deploy/`, `playbooks/app.yml` |
+| Set up, operate or upgrade a Proxmox node | `<github-owner>/homelab-proxmox`: `docs/runbooks/proxmox-nodes.md` |
 | Changing public routes or limits | `roles/stack/templates/Caddyfile.j2`; a tenant's routes and limits: `instance/tenants/<name>/manifest.yml` and `instance/tenants/registry.yml`; test with `scripts/caddy-routing-test.sh` (on the example) and `scripts/check-instance.sh instance` (renders and validates the owner's Caddyfile) |
 | What each secret file holds | `instance/secrets/README.md` |
 | A workflow fails to push to `main` (GH013); the commit-back token and ruleset bypass | `docs/runbooks/github-push-token.md` |

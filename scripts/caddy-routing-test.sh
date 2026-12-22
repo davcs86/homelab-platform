@@ -104,6 +104,8 @@ done
 if [ -z "$ready" ]; then
   echo "FAIL  Caddy did not start; its output follows, and no route was tested" >&2
   docker logs caddy-routing-test >&2 || true
+  echo "what listens on Caddy's ports (80, 443, 2019):" >&2
+  sudo ss -Hltnup 2>&1 | grep -E ':(80|443|2019)[[:space:]]' >&2 || echo "  nothing" >&2
   exit 1
 fi
 

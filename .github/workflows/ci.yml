@@ -40,6 +40,8 @@ jobs:
         run: for p in playbooks/*.yml; do ansible-playbook --syntax-check "$p"; done
       - name: shellcheck
         run: shellcheck scripts/*.sh
+      - name: actionlint on the workflows (pinned in versions.yml, checksum-verified)
+        run: scripts/lint-workflows.sh
       - name: One instance directory, resolved alike by Python, shell and Ansible; no other file spells a path into it
         run: python3 scripts/instance-paths-test.py
       - name: Workflows that commit state (the token the caller names, checked first, pushed in the instance's repository)

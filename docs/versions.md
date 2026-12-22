@@ -32,13 +32,9 @@ Pins live in three files, each line read by its exact shape (EDGE-01): `versions
 | sops | 3.13.3 | SSH-key age recipients need ≥ 3.10 |
 | age (on edge) | Ubuntu archive 1.2.1 | supports ssh-ed25519 recipients |
 | python3-yaml (on edge) | 6.0.3-1build1 (Ubuntu archive, resolute) | the candidate on the droplet (`apt-cache policy`, 2026-11-28); held and in the unattended-upgrades blacklist (EDGE-09); PyYAML for `scripts/sso_sync.py`, which the deploy runs on the edge |
-| typer (`tools/pve-setup.py`) | 0.28.0 | released 2026-11-06, newest ≥ 2 weeks; transitive pins in `tools/pve-setup.requirements.txt` |
-| tailscale in `templates/app-deploy/deploy.yml` | 1.98.10 | same pin and checksum as the edge; update both together |
-| 1password/load-secrets-action (`templates/app-deploy`) | v5.0.1, commit `70062d7a876d3eb6334754fa26efd2fbd90c32f2` | released 2026-08-18; v5 is newer than the v4 in 1Password's docs examples. Its Workload Identity mode is public preview and needs a GitHub secret too, so service accounts are used. |
-| 1Password CLI (`templates/app-deploy`) | 2.40.0, zip sha256 `74277219e8da60958c00f9aee9d2023225e98fdda8bfd2156a5d9e85e0edaab3` | released 2026-10-02; 2.41.x under two weeks. The zip's `op.sig` verified against 1Password's code-signing key `3FEF 9748 469A DBE1 5DA7 CA80 AC2D 6274 2012 EA22` when pinned. The template installs it first, because the action otherwise downloads an unverified "latest". |
 | gitleaks (`scripts/install-gitleaks.sh`, run by `scripts/history-scan.sh`) | 8.30.1, linux_x64 tarball sha256 `551f6fc8…470eb` | tagged 2026-03-12, newest on 2026-12-04; the checksum matches the release's `gitleaks_8.30.1_checksums.txt` and a tarball hashed here. Chosen over git-secrets for its maintained rule set and `dir` scan of an export tree; `git-secret` encrypts files and scans nothing |
+| actionlint (`scripts/lint-workflows.sh`) | 1.7.12, linux_amd64 tarball sha256 `8aca8db9…a3d8` | tagged 2026-03-31, the newest tag on 2026-12-22; the checksum is the one in the release's `actionlint_1.7.12_checksums.txt` and matched the tarball downloaded that day. It does not know `job.workflow_sha` and `job.workflow_repository`, which every reusable workflow here reads, so the script ignores exactly that finding; its shellcheck and pyflakes passes are off, because they would run whatever versions the runner ships |
 | actions/checkout, setup-python | v7.0.1, v7.1.0 by commit | newest ≥ 2 weeks |
-| age and smartmontools (Proxmox host, used by `tools/pve-setup.py`) | Debian archive packages | not pinned: the toolkit calls only `age -r/-o/-d/-i`, `age-keygen` and `smartctl -H`, stable across releases, and the host gets security updates from its own apt. The `tools` CI job installs `age` from the Ubuntu archive for the same reason. |
 
 Ubuntu-archive packages (fail2ban, chrony, sqlite3, age, …) are pinned by the release and receive security updates
 through unattended-upgrades. Third-party packages (Docker, Tailscale, pgBackRest) are pinned and `apt-mark hold`, and
@@ -46,15 +42,8 @@ unattended-upgrades is told not to touch them.
 
 ## Home
 
-The database host's pins (`roles/db_host/versions.yml`), each at least two weeks old on 2026-10-25; `playbooks/db.yml` loads them.
-
-| Component | Pin | Why this one |
-|---|---|---|
-| PostgreSQL (DB host) | 18.6-1.pgdg13+2 (PGDG, Debian 13) | the newest 18 in PGDG's trixie index on 2026-10-25 and older than two weeks (published 2026-08-13); DigitalOcean runs 18, xstockstrat's CI still runs 16 |
-| TimescaleDB (DB host) | 2.30.2, Apache build (`timescaledb-2-oss`) | 2.31.0 was five days old; 2.30.2 is 2026-09-29 and needs PostgreSQL ≥ 18.6. The Apache build matches DigitalOcean's edition; compression waits for the cutover. DigitalOcean production runs 2.30.2 (confirmed by the owner on 2026-10-25), which a restore requires |
-| PgBouncer (DB host) | 1.26.0-4.pgdg13+1 | 1.26.1 was 11 days old; ≥ 1.21 is needed for `max_prepared_statements` |
-| pgBackRest (DB host) | 2.59.2-1.pgdg13+1 | the same upstream release as the edge's Ubuntu build; repo-host mode needs both sides equal |
-| Debian (DB host) | 13 (trixie) | what Proxmox VE 9 is built on; the pins above are the `pgdg13` and `debian13` builds |
+The home side's pins (the database host, the app-deploy template, Terraform) and the reason for each are in
+homelab-proxmox's `playbooks/group_vars/all/pins.yml`.
 
 ## Tenant image bumps
 
@@ -91,13 +80,13 @@ with `secrets: inherit`.
 
 ## Dependabot
 
-`.github/dependabot.yml` proposes weekly bumps, each at least 14 days after release (`cooldown`), for the GitHub Actions
-pins (`.github/workflows`, `.github/actions/setup`) and `requirements.txt`. It does
-not cover what it cannot parse: the three pin files above (digests, checksums, apt versions), `requirements.yml` (Galaxy
-collections), the Caddy Dockerfile (its images arrive as build args from `versions.yml`), the Jinja compose templates and
-`templates/app-deploy/` (not a workflow path). Merge a Dependabot PR only after updating the matching row above in the
-same PR (`scripts/requirements-rows-test.py` fails it until a pin and its row agree); the tenant image digests stay
-with `bump-tenants` (rows in the instance's `docs/tenant-versions.md`).
+`.github/dependabot.yml` proposes weekly bumps, each at least 14 days after release (`cooldown`), for the GitHub
+Actions pins (`.github/workflows`, `.github/actions/setup`) and `requirements.txt`. It does not cover what it cannot
+parse: the three pin files above (digests, checksums, apt versions), `requirements.yml` (Galaxy collections), the
+Caddy Dockerfile (its images arrive as build args from `versions.yml`) and the Jinja compose templates. Merge a
+Dependabot PR only after updating the matching row above in the same PR (`scripts/requirements-rows-test.py` fails it
+until a pin and its row agree); the tenant image digests stay with `bump-tenants` (rows in the instance's
+`docs/tenant-versions.md`).
 
 ## The platform release an instance pins
 
