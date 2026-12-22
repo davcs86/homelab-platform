@@ -213,6 +213,14 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
     `environment` input means no environment. A4, the runner's system `python3` has PyYAML, which the `confirm` job uses
     before any setup step. A5, `job.workflow_sha` holds the commit of the called workflow file in a reusable workflow; GitHub's contexts page
     names it for this use, and an empty value fails the checkout, so a wrong value cannot run silently.
+  - **CI calls `platform-check-instance` itself** (`ci.yml`'s `check-instance` job), by a local `uses:`, on
+    `examples/instance` with the inputs the config template passes (`start_images: false`, `require_rules: false`: fake
+    image digests, no home peers). The other called workflows deploy, commit or read secrets and are not run here. A
+    break in that workflow, in the two checkouts or in the `setup` action as a called job loads it then fails a pull
+    request here, not an instance after a release. For a local call A5 means the commit under test: the job's second
+    checkout (`path: platform`) fails if `job.workflow_sha` is empty, and its log names the commit, which must be the
+    first checkout's. The workflow builds Caddy itself, a second build beside the `caddy-image` job's (about 75 s of
+    a job of about 3 min, beside the longer jobs): an instance's caller has no such job to load an image from.
 - **The remote backup and the pgBackRest repository are switches** (stage 3, task 4, part a). `backup_remote_enabled`
   false keeps `edge-backup` local: it takes, encrypts, keeps and drills the archive, pushes nothing, and leaves out the
   backup host's SSH key, its pinned host key and its name in `/etc/hosts`; `backup_age_recipients` is still required and the
@@ -259,6 +267,25 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
   In CI the `caddy-image` job builds Caddy once and the `caddy` and `tenant-stack` jobs load it, so `Core` also skips the
   role's `caddy_build` task (`TENANT_STACK_TEST_CADDY_LOADED=1`) and asserts instead that the compose file the role wrote
   asks for that job's build: the same Dockerfile, build arguments and image name. Without the flag the role builds.
+- **One CI run per change: a push whose tree already passed runs nothing** (`scripts/ci-verdict.sh`, `ci.yml`'s `verdict`
+  job). `verdict` gives two answers and every other job but `CI Gate` reads one of them. `run` is false only for a push to
+  `main` whose tree (`git rev-parse 'HEAD^{tree}'`, the workflows and scripts included) was recorded by a run the script
+  believes: `ci.yml`'s, in this repository, a `pull_request` run, green, and of the head of the pull request GitHub lists
+  as merged into the pushed commit. Then nothing else runs: a merge with `main` unmoved runs once, on the pull request; a
+  merge with `main` moved has another tree and runs again. `full` is false then, and also for a change to `docs/`,
+  `README.md`, `CLAUDE.md` and `AGENTS.md` only: a pull request's, or a push's onto a commit whose own push ran green.
+  `lint` and `unit` read `run`, so a documentation-only change still runs them: their suites read the documentation
+  (`requirements-rows-test.py` and `authelia-config-test.py` read `docs/versions.md`, `instance-paths-test.py` the
+  commands in every Markdown file). Every other job reads `full`. A dispatched run (the bump workflow's) always runs
+  everything and is never believed. Any doubt (GitHub not answering, no pull request listed) runs everything. `CI Gate`
+  takes a skipped job as passed only when `verdict` said not to run its group (`lint` and `unit` by `run`, the rest by
+  `full`), and fails when `verdict` failed or was cancelled, so `release.yml`'s guard, which reads only the `CI Gate`
+  check on `main`'s head, needs no change. A run records its tree (artifact `ci-green-<tree>`, 30 days) only when both
+  answers were true and every job passed: the record means "every suite passed this tree", so a documentation-only run
+  writes none, and the push that merges a documentation-only pull request runs `lint` and `unit` once more. The
+  documentation set and the repository are the caller's (arguments and `GITHUB_REPOSITORY`), so another repository can
+  run the script from a checkout of this one. Not closed: a pull request run of the same head commit against another
+  base is not told apart from the merged one, which takes write access here.
 - **Owner strings are searched for, not remembered** (stage 3, task 3). `scripts/owner-strings-test.py` reads
   `<instance>/owner-strings.txt` and fails on a tracked file outside `instance/`, the home side and `scripts/owner-instance-test.py`
   that matches, Markdown included (task 6: the specs, plans, handoffs, the commsgun, happybabytracker and SSO runbooks and
