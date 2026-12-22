@@ -3,6 +3,7 @@ name: release
 
 # Tags the platform: a manual run from main, once CI Gate is green on main's head (scripts/release-guard.sh), with the
 # version typed or the newest tag raised by `bump`; it tags that commit and publishes a release whose notes are the commits since the last.
+# It then asks the instance named in the release environment, if any, to pin the release (scripts/release-dispatch.sh).
 on:
   workflow_dispatch:
     inputs:
@@ -28,6 +29,8 @@ jobs:
   release:
     runs-on: ubuntu-24.04
     timeout-minutes: 40  # above the guard's wait for CI Gate (25 minutes)
+    outputs:
+      version: ${{ steps.guard.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -47,3 +50,21 @@ jobs:
         run: |
           gh api -X POST "repos/$GITHUB_REPOSITORY/releases" -f tag_name="v$VERSION" -f target_commitish="$SHA" \
             -f name="v$VERSION" -F generate_release_notes=true >/dev/null
+
+  pin:
+    needs: release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: release
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Ask the instance's bump-platform workflow to pin the release (scripts/release-dispatch.sh)
+        env:
+          VERSION: ${{ needs.release.outputs.version }}
+          INSTANCE_REPOSITORY: ${{ secrets.INSTANCE_REPOSITORY }}
+          GH_TOKEN: ${{ secrets.INSTANCE_DISPATCH_TOKEN }}
+        run: scripts/release-dispatch.sh

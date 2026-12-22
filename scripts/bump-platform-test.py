@@ -66,20 +66,21 @@ def read(d):
 
 
 class Pick(unittest.TestCase):
-    def test_the_highest_release_out_the_cooldown_wins(self):
-        releases = [release("v0.2.10", 15), release("v0.2.9", 30), release("v0.3.0", 13), release("v0.2.11", 14)]
-        self.assertEqual(bp.pick(releases, NOW), "v0.2.11")
+    def test_the_highest_release_wins_whatever_its_age(self):
+        self.assertEqual(bp.COOLDOWN_DAYS, 0)
+        releases = [release("v0.2.10", 15), release("v0.2.9", 30), release("v0.3.0", 0), release("v0.2.11", 14)]
+        self.assertEqual(bp.pick(releases, NOW), "v0.3.0")
 
     def test_drafts_prereleases_and_odd_tags_are_never_picked(self):
         releases = [release("v0.1.0", 40), release("v0.9.0", 40, draft=True), release("v0.8.0", 40, prerelease=True),
                     release("latest", 40), release("v1.0", 40), {"tag_name": "v0.7.0"}, "junk"]
         self.assertEqual(bp.pick(releases, NOW), "v0.1.0")
 
-    def test_nothing_old_enough_picks_nothing(self):
-        self.assertIsNone(bp.pick([release("v0.2.5", 1), release("v0.2.4", 13)], NOW))
+    def test_no_published_release_picks_nothing(self):
+        self.assertIsNone(bp.pick([release("v0.2.5", 1, draft=True), release("v0.2.4", 13, prerelease=True)], NOW))
         self.assertIsNone(bp.pick([], NOW))
 
-    def test_a_named_tag_skips_the_cooldown_but_must_be_a_published_release(self):
+    def test_a_named_tag_must_be_a_published_release(self):
         releases = [release("v0.2.6", 0), release("v0.2.5", 30), release("v0.2.7", 0, draft=True)]
         self.assertEqual(bp.pick(releases, NOW, "v0.2.6"), "v0.2.6")
         for tag, want in (("v0.2.7", "not a published release"), ("v0.2.8", "not a published release"), ("main", "not vX.Y.Z"),
@@ -148,9 +149,13 @@ class Rewrite(unittest.TestCase):
                            env=tenant_test_vars.instance_env({}), capture_output=True, text=True, check=False)
         self.assertEqual((r.returncode, r.stderr), (1, "bump_platform: the releases list is not JSON\n"))
         r = subprocess.run([sys.executable, str(ROOT / "scripts/bump_platform.py"), "pick", "--now", str(NOW)],
-                           input=json.dumps([release("v0.2.5", 1)]), env=tenant_test_vars.instance_env({}), capture_output=True,
+                           input=json.dumps([release("v0.2.5", 1, draft=True)]), env=tenant_test_vars.instance_env({}), capture_output=True,
                            text=True, check=False)
         self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "", ""))
+        r = subprocess.run([sys.executable, str(ROOT / "scripts/bump_platform.py"), "pick", "--now", str(NOW)],
+                           input=json.dumps([release("v0.2.5", 0)]), env=tenant_test_vars.instance_env({}), capture_output=True,
+                           text=True, check=False)
+        self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "v0.2.5\n", ""))
 
 
 FAKE_GH = """#!/usr/bin/env python3
@@ -234,10 +239,10 @@ class Script(unittest.TestCase):
         self.assertEqual(sorted(line.split("|")[0].strip() for line in shown.splitlines()[2:-1]),
                          [f".github/workflows/{n}" for n in ("app-host.yml", "db-host.yml", "deploy.yml", "verify.yml")])
 
-    def test_a_release_past_the_first_hundred_is_still_found(self):
+    def test_a_named_release_past_the_first_hundred_is_still_found(self):
         now = int(time.time())
         young = [release(f"v0.3.{i}", 1, now) for i in range(100)]
-        r = self.run_script(pages=[young, [release("v0.2.6", 20, now), release("v0.2.5", 40, now)]])
+        r = self.run_script(tag="v0.2.6", pages=[young, [release("v0.2.6", 20, now), release("v0.2.5", 40, now)]])
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         (create,) = [c for c in self.calls() if c[:2] == ["pr", "create"]]
         self.assertEqual(create[create.index("--title") + 1], "Bump the platform to v0.2.6")
@@ -264,10 +269,16 @@ class Script(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(len(self.pushes.read_text().splitlines()), 1)
 
-    def test_no_release_out_the_cooldown_ends_green_and_proposes_nothing(self):
-        r = self.run_script(releases=[release("v0.2.6", 1, int(time.time())), release("v0.2.5", 13, int(time.time()))])
+    def test_a_release_published_a_minute_ago_is_proposed(self):
+        r = self.run_script(releases=[release("v0.2.6", 1 / 1440, int(time.time())), release("v0.2.5", 13, int(time.time()))])
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertIn("No platform release is out the cooldown yet", r.stdout)
+        (create,) = [c for c in self.calls() if c[:2] == ["pr", "create"]]
+        self.assertEqual(create[create.index("--title") + 1], "Bump the platform to v0.2.6")
+
+    def test_no_release_ends_green_and_proposes_nothing(self):
+        r = self.run_script(pages=[[]])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("The platform has no release yet", r.stdout)
         self.assertEqual(self.pushes.read_text(), "")
         self.assertEqual([c[1] for c in self.calls()], [f"repos/{REPO}/releases?per_page=100&page=1"])
 

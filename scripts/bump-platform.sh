@@ -14,7 +14,7 @@ refuse() {
 
 repo_root="$(git -C "$PLATFORM_INSTANCE_DIR" rev-parse --show-toplevel)"
 workflows="${repo_root}/.github/workflows"
-# Every page: with more than 100 releases younger than the cooldown, the one to pin is not on the first.
+# Every page: a named release may be past the first hundred.
 releases="[]" page=1
 while :; do
   batch="$(gh api "repos/${PLATFORM_REPOSITORY}/releases?per_page=100&page=${page}")" || refuse "could not list ${PLATFORM_REPOSITORY}'s releases"
@@ -25,7 +25,7 @@ while :; do
 done
 tag="$(python3 scripts/bump_platform.py pick --now "$(date +%s)" --tag "${TAG:-}" <<<"$releases")" || refuse "no release to pin"
 if [ -z "$tag" ]; then
-  echo "No platform release is out the cooldown yet; nothing to propose." | tee -a "$GITHUB_STEP_SUMMARY"
+  echo "The platform has no release yet; nothing to propose." | tee -a "$GITHUB_STEP_SUMMARY"
   exit 0
 fi
 commit="$(gh api "repos/${PLATFORM_REPOSITORY}/commits/${tag}" --jq .sha)" || refuse "could not resolve ${tag} to a commit"

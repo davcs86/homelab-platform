@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Checks scripts/release-guard.sh against a fake gh: which commit and version a release may tag, and every refusal. The
-fake applies each call's --jq with the real jq, so the script's expressions are exercised too. Then release.yml's wiring."""
+fake applies each call's --jq with the real jq, so the script's expressions are exercised too. Then
+scripts/release-dispatch.sh (what it asks of the instance, and when it asks nothing) and release.yml's wiring."""
 import json
 import shutil
 import subprocess
@@ -168,9 +169,67 @@ class Guard(unittest.TestCase):
         self.assertEqual(code, 1)
 
 
+INSTANCE, TOKEN = "someone/their-instance", "github_pat_SECRET_VALUE"
+FAKE_DISPATCH_GH = r"""#!/usr/bin/env python3
+import json, os, sys
+with open(os.environ["FAKE_LOG"], "a") as f:
+    f.write(json.dumps(sys.argv[1:]) + "\n")
+if os.environ.get("FAKE_FAIL"):
+    sys.stderr.write("gh: Not Found (HTTP 404)\n"); sys.exit(1)
+"""
+
+
+class Dispatch(unittest.TestCase):
+    def dispatch(self, version="0.6.0", **extra):
+        d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        (d / "gh").write_text(FAKE_DISPATCH_GH)
+        (d / "gh").chmod(0o755)
+        self.log = d / "log"
+        self.log.write_text("")
+        env = child_env({"PATH": f"{d}:{caller_path()}", "VERSION": version, "FAKE_LOG": str(self.log), **extra})
+        r = subprocess.run(["bash", str(ROOT / "scripts/release-dispatch.sh")], env=env, capture_output=True, text=True, check=False)
+        for secret in (INSTANCE, TOKEN):
+            self.assertNotIn(secret, r.stdout + r.stderr)
+        return r.returncode, r.stdout + r.stderr
+
+    def calls(self):
+        return [json.loads(line) for line in self.log.read_text().splitlines()]
+
+    def test_the_instances_bump_platform_is_dispatched_on_main_with_the_tag(self):
+        code, out = self.dispatch(INSTANCE_REPOSITORY=INSTANCE, GH_TOKEN=TOKEN)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.calls(), [["api", "-X", "POST", f"repos/{INSTANCE}/actions/workflows/bump-platform.yml/dispatches",
+                                         "-f", "ref=main", "-f", "inputs[tag]=v0.6.0"]])
+
+    def test_with_neither_secret_nothing_is_asked_and_the_job_passes(self):
+        for extra in ({}, {"INSTANCE_REPOSITORY": "", "GH_TOKEN": ""}):
+            with self.subTest(extra=extra):
+                code, out = self.dispatch(**extra)
+                self.assertEqual((code, self.calls()), (0, []))
+                self.assertIn("no instance was asked to pin it", out)
+
+    def test_half_a_configuration_or_a_bad_value_is_refused_before_any_call(self):
+        for extra, said in (({"INSTANCE_REPOSITORY": INSTANCE}, "INSTANCE_DISPATCH_TOKEN is not set"),
+                            ({"GH_TOKEN": TOKEN}, "INSTANCE_REPOSITORY is not <owner>/<name>"),
+                            ({"INSTANCE_REPOSITORY": INSTANCE + "/x", "GH_TOKEN": TOKEN}, "INSTANCE_REPOSITORY is not <owner>/<name>"),
+                            ({"INSTANCE_REPOSITORY": INSTANCE, "GH_TOKEN": TOKEN, "VERSION": "v0.6.0"}, "the version is X.Y.Z"),
+                            ({"INSTANCE_REPOSITORY": INSTANCE, "GH_TOKEN": TOKEN, "VERSION": ""}, "the version is X.Y.Z")):
+            with self.subTest(said=said):
+                code, out = self.dispatch(**extra)
+                self.assertEqual((code, self.calls()), (1, []))
+                self.assertIn(said, out)
+
+    def test_a_dispatch_that_fails_fails_the_job_and_says_what_to_run(self):
+        code, out = self.dispatch(INSTANCE_REPOSITORY=INSTANCE, GH_TOKEN=TOKEN, FAKE_FAIL="1")
+        self.assertEqual(code, 1)
+        self.assertIn("run it there with tag v0.6.0", out)
+
+
 class Workflow(unittest.TestCase):
     def setUp(self):
-        self.doc = yaml.safe_load((ROOT / ".github/workflows/release.yml").read_text())
+        self.text = (ROOT / ".github/workflows/release.yml").read_text()
+        self.doc = yaml.safe_load(self.text)
         self.steps = self.doc["jobs"]["release"]["steps"]
 
     def test_the_version_is_optional_and_the_bump_is_patch_or_minor(self):
@@ -184,8 +243,26 @@ class Workflow(unittest.TestCase):
         self.assertEqual((guard["env"]["VERSION"], guard["env"]["BUMP"]), ("${{ inputs.version }}", "${{ inputs.bump }}"))
         self.assertEqual((publish["env"]["VERSION"], publish["env"]["SHA"]),
                          ("${{ steps.guard.outputs.version }}", "${{ steps.guard.outputs.sha }}"))
-        for step in self.steps:
-            self.assertNotIn("${{", step.get("run", ""))
+        for job in self.doc["jobs"].values():
+            for step in job["steps"]:
+                self.assertNotIn("${{", step.get("run", ""))
+
+    def test_only_the_pin_job_in_the_release_environment_reads_the_instance_secrets(self):
+        self.assertEqual(list(self.doc["jobs"]), ["release", "pin"])
+        release, pin = self.doc["jobs"]["release"], self.doc["jobs"]["pin"]
+        self.assertNotIn("environment", release)
+        self.assertNotIn("secrets.", yaml.safe_dump(release))
+        self.assertEqual(release["outputs"], {"version": "${{ steps.guard.outputs.version }}"})
+        self.assertEqual((pin["needs"], pin["environment"], pin["permissions"]), ("release", "release", {"contents": "read"}))
+        self.assertNotIn("if", pin)  # skipped unless the release job published
+        self.assertEqual(self.text.count("secrets."), 2)
+        (step,) = [s for s in pin["steps"] if "secrets." in yaml.safe_dump(s)]
+        self.assertEqual(step["run"], "scripts/release-dispatch.sh")
+        self.assertEqual(step["env"], {"VERSION": "${{ needs.release.outputs.version }}", "INSTANCE_REPOSITORY": "${{ secrets.INSTANCE_REPOSITORY }}",
+                                       "GH_TOKEN": "${{ secrets.INSTANCE_DISPATCH_TOKEN }}"})
+        for s in pin["steps"]:
+            if "uses" in s:
+                self.assertEqual(s["with"]["persist-credentials"], False)
 
 
 if __name__ == "__main__":

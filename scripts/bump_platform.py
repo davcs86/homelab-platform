@@ -2,7 +2,7 @@
 """Moves an instance's callers to one platform release; run by scripts/bump-platform.sh.
 
   bump_platform.py pick --now <unix> [--tag vX.Y.Z]    releases JSON (GitHub's list) on stdin; prints the tag to pin,
-      or nothing while no release is out the cooldown
+      or nothing while there is no release
   bump_platform.py rewrite --workflows <dir> --repository <owner/name> --commit <sha> --tag vX.Y.Z
       rewrites every platform `uses:` and home `platform_ref:` line; prints changed=, previous= and writes nothing
       unless check_instance's caller rule then holds at <repository>@<commit>"""
@@ -18,7 +18,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import check_instance  # noqa: E402
 
-COOLDOWN_DAYS = 14  # the owner's choice (2026-12-08): a scheduled bump pins only a release out this long
+COOLDOWN_DAYS = 0  # the owner's own releases wait out no cooldown; homelab-proxmox's bump reads this name too
 TAG = re.compile(r"v[0-9]+\.[0-9]+\.[0-9]+")
 COMMIT = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 REPOSITORY = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+")

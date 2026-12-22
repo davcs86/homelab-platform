@@ -310,6 +310,14 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
   every line in memory and writes only if `check_instance.caller_pins` then finds one commit. The token can push workflow
   files, so it sits in the `platform-bump` environment, which only `main` may use; schedule, 14-day cooldown and token are
   the owner's choices (2026-12-08).
+- **The owner's own releases wait out no cooldown, and a release asks the instance to pin it** (owner, 2026-12-22). The 14 days
+  guard against a third party's bad release and stay for Dependabot's actions and packages and for tenant images;
+  `bump_platform.COOLDOWN_DAYS` is 0, kept as a name because `homelab-proxmox`'s `bump_proxmox.py` reads it. After publishing,
+  `release.yml`'s `pin` job runs `scripts/release-dispatch.sh`, which dispatches the instance's `bump-platform.yml` on `main` with the
+  new tag. The instance's name and the token are the secrets `INSTANCE_REPOSITORY` and `INSTANCE_DISPATCH_TOKEN` of the
+  `release` environment (only `main` may use it): this repository is public, so are its logs, and a secret is masked in
+  them where a variable is not. The token is fine-grained, for that one repository, Actions read and write. With
+  neither secret the job says so and passes; a dispatch that fails leaves the release published and the run red.
 - **The cutover froze this repository by removal and left the strip to stage 6** (stage 4, task 7). #241 removed the
   platform callers instead of disabling the workflows, so nothing here can deploy the edge; its `workflow_call`
   workflows stay as the platform's source. Step 8 (strip) waits for stage 6 (owner, 2026-12-08). The record is the private repo's `docs/cutover-2026.md`.
