@@ -6,9 +6,9 @@
 	acme_ca {{ acme_ca_url }}
 {% endif %}
 	admin localhost:2019
-{% if caddy_test_mode | default(false) %}
-	# Loopback only: a CI runner's own listener on 127.0.0.2:443 makes a wildcard :443 bind fail.
-	default_bind 127.0.0.1
+{% if caddy_test_bind | default('') %}
+	# Test renders only: a CI runner's own listener on 127.0.0.2:443 makes a wildcard :443 bind fail.
+	default_bind {{ caddy_test_bind }}
 {% endif %}
 	servers {
 		# UDP/443 is closed at the cloud firewall, so do not advertise HTTP/3.

@@ -40,7 +40,7 @@ trap cleanup EXIT
 python3 "$repo_root/scripts/tenant_test_vars.py" --out "$work/model.json"
 (cd "$repo_root" && ansible localhost -c local -m ansible.builtin.template \
   -a "src=roles/stack/templates/Caddyfile.j2 dest=$work/Caddyfile" \
-  -e caddy_test_mode=true -e app_tailnet_host=127.0.0.1 -e staging_tailnet_host=127.0.0.1 \
+  -e caddy_test_mode=true -e caddy_test_bind=127.0.0.1 -e app_tailnet_host=127.0.0.1 -e staging_tailnet_host=127.0.0.1 \
   -e "{\"staging_vm_ips\": [\"$staging_vm_ip\"]}" -e "@$work/model.json" >/dev/null)
 
 host_lines=('hs_host={{ headscale_hostname }}' 'mcp_host=ok-mcp.{{ public_zone }}' 'files_host=files.{{ private_zone }}' 'stpriv_host={{ status_private_hostname }}' 'ntpriv_host={{ ntfy_private_hostname }}' 'hooks_host=hooks.{{ private_zone }}' 'llpriv_host={{ lldap_ui_private_hostname }}' 'mon_pub_host={{ monitor_public_hostname }}' 'mon_priv_host={{ monitor_private_hostname }}' 'auth_host={{ authelia_public_hostname }}' 'ok_host=ok.{{ public_zone }}')
@@ -504,7 +504,7 @@ print(json.dumps({"edge_sites": sites}))
 EOF
   (cd "$repo_root" && ansible localhost -c local -m ansible.builtin.template \
     -a "src=roles/stack/templates/Caddyfile.j2 dest=$work/Caddyfile.twin" \
-    -e caddy_test_mode=true -e app_tailnet_host=127.0.0.1 -e staging_tailnet_host=127.0.0.1 -e "@$work/twin.json" \
+    -e caddy_test_mode=true -e caddy_test_bind=127.0.0.1 -e app_tailnet_host=127.0.0.1 -e staging_tailnet_host=127.0.0.1 -e "@$work/twin.json" \
     -e "@$work/model.json" >/dev/null)
   files+=(Caddyfile.twin)
 fi

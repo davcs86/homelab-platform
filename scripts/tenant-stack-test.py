@@ -1206,7 +1206,8 @@ def run_core(work: Path, edge_root: Path, home: Path, args=()):
     play = [{"name": "Core", "hosts": "edge", "pre_tasks": pre, "roles": ["stack"]}]
     (work / "playbooks/core.yml").write_text(yaml.safe_dump(play, sort_keys=False))
     extra = {"edge_root": str(edge_root), "ansible_connection": "local", "ansible_python_interpreter": sys.executable,
-             "python3_yaml_package_version": apt_candidate("python3-yaml")}
+             "python3_yaml_package_version": apt_candidate("python3-yaml"),
+             "caddy_test_bind": "127.0.0.1"}  # host networking on a CI runner that itself listens on 127.0.0.2:443
     (work / "vars.json").write_text(json.dumps(extra))
     env = tenant_test_vars.instance_env({
         "ANSIBLE_CONFIG": str(ROOT / "ansible.cfg"), "ANSIBLE_ROLES_PATH": str(ROOT / "roles"),
