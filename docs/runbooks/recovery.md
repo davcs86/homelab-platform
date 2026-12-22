@@ -125,6 +125,27 @@ the failed run's log: every task marked `changed` before the failure names the f
 
 A missing secret key is the most common cause: **init-secrets → `fill_missing`** (see `instance/secrets/README.md`). Then run **verify**.
 
+## Roll back a platform release
+
+Nothing rolls back by itself. When the verify job after a deploy fails and the cause is the platform release just
+pinned, go back to the previous one by hand:
+
+1. In the instance's repository, revert the merge of the `bump/platform` pull request that moved the callers (a pull
+   request like any other; `check-instance` must be green on it). Every caller's `uses:` then names the previous
+   release's commit again, and the home callers' `platform_ref` with it. `bump-platform` cannot do this: it never pins
+   an older release than the callers'.
+2. Run **deploy** (`tailnet`). Its second job runs verify at the release now pinned.
+3. Close, unmerged, the bump pull request that `bump-platform` next opens for the bad release: it is not proposed again.
+
+What a re-pin does not undo:
+
+- **Authelia and lldap migrate their storage on start** (`docs/versions.md`), so an older image may not read what the
+  newer one wrote. A deploy that changes either digest runs the backup first: if the release you leave changed one,
+  restore that archive's copy as in § Restore Authelia or lldap before step 2, and expect to lose what was written since.
+- State the newer release committed to the instance (`generated.yml`, `known_hosts`, a rotated deploy key) and secret
+  keys `fill_missing` added stay; an older release ignores keys it does not read.
+- Handlers the failed deploy never ran: § After a deploy that failed part-way.
+
 ## Plan a deploy (check mode)
 
 A plan runs `site.yml` in check mode and lists the tasks that would change something, without changing the edge: run it

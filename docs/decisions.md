@@ -182,9 +182,9 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
   `--skip-tags always`, a `--start-at-task` past it, and answering no to it under `--step`.
   Spec: `instance/docs/superpowers/specs/2026-12-02-bump-matrix-and-config-boundary-design.md` § 5.
 - **The workflows are reusable; an instance's repository holds callers only** (stage 4, task 1). `platform-deploy`,
-  `platform-verify`, `platform-init-secrets`, `platform-node-admin`, `platform-bump-tenants` and `platform-check-instance` hold every step and
+  `platform-verify`, `platform-backup-drill`, `platform-init-secrets`, `platform-node-admin`, `platform-bump-tenants` and `platform-check-instance` hold every step and
   take `workflow_call` only; the workflows of the old names are callers: triggers, the dispatch form, `concurrency`,
-  `run-name`, `permissions` and one `uses:` (`scripts/callers-test.py`). Each called job checks out two trees, the
+  `run-name`, `permissions` and one `uses:` per job (`scripts/callers-test.py`); only `deploy` has two such jobs (below). Each called job checks out two trees, the
   caller's at the workspace root and the platform at `platform/` at the commit of the workflow file itself (`job.workflow_repository`,
   `job.workflow_sha`), starts every run step in `platform/`, and reads the instance through `PLATFORM_INSTANCE_DIR=../<instance_path>`; composite actions are loaded as
   `./platform/.github/actions/…`, because a local `uses:` resolves from the workspace root, which is the caller's tree.
@@ -207,6 +207,30 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
     first job with no environment and no secret that also refuses an unknown action, so neither costs an approval or a
     tailnet join. Nothing without a secret can list headscale's devices, so the check is the typed text, not a lookup.
     The input is optional: a caller that does not pass it keeps every other action. `scripts/callers-test.py` holds both.
+  - **A `tailnet` deploy is verified by the caller, in a second job** (2026-12-22). `deploy.yml` in the instance calls
+    `platform-verify` after `platform-deploy`, at the same commit, so a deploy that leaves a route, the firewall or the
+    tailnet broken ends red:
+
+    ```yaml
+    verify:
+      needs: deploy
+      if: inputs.mode == 'tailnet'
+      permissions:
+        contents: read
+      uses: <owner>/homelab-platform/.github/workflows/platform-verify.yml@<the commit deploy's uses: names>
+      with:
+        environment: production
+      secrets: inherit
+    ```
+
+    Not inside `platform-deploy`: every job there needs only `confirm` and none runs after a failure, which is what lets
+    `confirm` stop a run before a secret is read. Verify's tailnet job names the environment, so the run asks for a
+    second approval. For that to be safe on every deploy and on the daily schedule, verify leaves nothing behind: the
+    backup, push and restore drill it used to end with is `platform-backup-drill`, with a caller of its own
+    (`backup-drill.yml`: `workflow_dispatch`, the `deploy-edge` group, `environment: production`, `secrets: inherit`).
+    Its tailnet job still mints a ten-minute `tag:ci` key and starts a test node, and removes both; `callers-test.py`
+    holds the workflow and its two plays to that. There is no automatic rollback: `docs/runbooks/recovery.md` § Roll
+    back a platform release.
   - **Mode `plan` is its own job, not a flag on the deploy job** (stage 4, task 2). It runs `site.yml --check --diff`
     and nothing else, references only the SSH key and the SOPS key, has `contents: read` and no step that commits; the
     deploy job is skipped in that mode. A flag on the deploy job would have left the DigitalOcean token, the state token

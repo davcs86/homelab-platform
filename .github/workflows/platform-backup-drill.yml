@@ -1,0 +1,61 @@
+---
+name: platform-backup-drill
+
+# Called by an instance's backup-drill workflow: runs the edge's backup job now (archive, push, restore drill) over the tailnet.
+on:
+  workflow_call:
+    inputs:
+      instance_path:
+        description: The instance directory inside the caller's repository
+        type: string
+        default: .
+      environment:
+        description: The caller's environment that holds the secrets; empty for repository secrets
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  drill:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: ${{ inputs.environment }}
+    defaults:
+      run:
+        working-directory: platform
+    env:
+      PLATFORM_INSTANCE_DIR: ../${{ inputs.instance_path }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository || github.repository }}
+          ref: ${{ job.workflow_sha || 'unresolved-platform-commit' }}
+          path: platform
+          persist-credentials: false
+      - uses: ./platform/.github/actions/setup
+        with:
+          tailscale: "true"
+      - name: Credentials
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          SOPS_KEY: ${{ secrets.SOPS_AGE_SSH_PRIVATE_KEY }}
+        run: |
+          missing=""
+          [ -n "$DEPLOY_SSH_KEY" ] || missing="$missing DEPLOY_SSH_KEY"
+          [ -n "$SOPS_KEY" ] || missing="$missing SOPS_AGE_SSH_PRIVATE_KEY"
+          if [ -n "$missing" ]; then echo "::error::secret not set:$missing; nothing was written."; exit 1; fi
+          install -d -m 0700 ~/.ssh
+          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/id_ed25519 && chmod 600 ~/.ssh/id_ed25519
+          printf '%s\n' "$SOPS_KEY" > "$RUNNER_TEMP/sops_key" && chmod 600 "$RUNNER_TEMP/sops_key"
+          echo "SOPS_AGE_SSH_PRIVATE_KEY_FILE=$RUNNER_TEMP/sops_key" >> "$GITHUB_ENV"
+      - id: ts
+        run: scripts/runner-tailnet.sh up
+      - name: Encrypted backup, push, and restore into a scratch container
+        run: ansible-playbook playbooks/backup-now.yml -e edge_tailnet_address=${{ steps.ts.outputs.edge_ip }}
+      - if: always()
+        run: scripts/runner-tailnet.sh down

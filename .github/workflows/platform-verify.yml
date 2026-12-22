@@ -2,6 +2,7 @@
 name: platform-verify
 
 # Called by an instance's verify workflow: checks from outside (an internet vantage point) and from inside the tailnet.
+# It leaves nothing behind on the edge or in a repository (scripts/callers-test.py); the backup drill is platform-backup-drill.
 on:
   workflow_call:
     inputs:
@@ -147,7 +148,5 @@ jobs:
         run: ansible-playbook playbooks/diag-stun.yml -e edge_tailnet_address=${{ steps.ts.outputs.edge_ip }}
       - name: Ephemeral tag:ci node joins, is listed, resolves an extra record, disappears offline
         run: ansible-playbook playbooks/verify-tailnet.yml -e edge_tailnet_address=${{ steps.ts.outputs.edge_ip }}
-      - name: Encrypted backup, push, and restore into a scratch container
-        run: ansible-playbook playbooks/backup-now.yml -e edge_tailnet_address=${{ steps.ts.outputs.edge_ip }}
       - if: always()
         run: scripts/runner-tailnet.sh down

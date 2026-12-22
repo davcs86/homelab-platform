@@ -235,7 +235,7 @@ class Callers(unittest.TestCase):
         self.assertEqual((r.returncode, r.stdout), (0, "1 caller(s) at this repository@${{ github.sha }}\n"), r.stderr)
 
     def test_reusable_workflows_run_at_the_commit_their_caller_pins(self):
-        self.assertEqual(CALLED, [f"platform-{n}.yml" for n in ("bump-platform", "bump-tenants", "check-instance", "deploy", "init-secrets", "node-admin", "verify")])
+        self.assertEqual(CALLED, [f"platform-{n}.yml" for n in ("backup-drill", "bump-platform", "bump-tenants", "check-instance", "deploy", "init-secrets", "node-admin", "verify")])
         for name in CALLED:
             doc = workflow(name)
             with self.subTest(called=name):
@@ -411,7 +411,8 @@ class NodeAdminConfirm(unittest.TestCase):
 class Credentials(unittest.TestCase):
     """Review focus: a job that is missing a secret stops before a key file or GITHUB_ENV is written, naming the secret only."""
 
-    STEPS = {"platform-deploy.yml": ["deploy", "plan"], "platform-verify.yml": ["tailnet"], "platform-node-admin.yml": ["run"]}
+    STEPS = {"platform-deploy.yml": ["deploy", "plan"], "platform-verify.yml": ["tailnet"], "platform-node-admin.yml": ["run"],
+             "platform-backup-drill.yml": ["drill"]}
     ENV = {"DEPLOY_SSH_KEY": "${{ secrets.DEPLOY_SSH_KEY }}", "SOPS_KEY": "${{ secrets.SOPS_AGE_SSH_PRIVATE_KEY }}"}
 
     def steps(self):
@@ -453,6 +454,83 @@ class Credentials(unittest.TestCase):
                 self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "", ""))
                 self.assertEqual(written, ["env", "home/.ssh/id_ed25519", "temp/sops_key"])
                 self.assertEqual(modes, {"home/.ssh/id_ed25519": 0o600, "temp/sops_key": 0o600})
+
+
+class Verify(unittest.TestCase):
+    """Verify leaves nothing behind, so a caller may run it after every deploy and on a schedule; the backup drill has its own workflow."""
+
+    DRILL = "ansible-playbook playbooks/backup-now.yml -e edge_tailnet_address=${{ steps.ts.outputs.edge_ip }}"
+    # Modules that write no file, unit or package on the host; command and shell lines are checked below.
+    MODULES = {"ansible.builtin." + m for m in ("command", "shell", "script", "set_fact", "debug", "assert", "fail", "wait_for", "async_status")}
+    WRITES = r"\b(systemctl|install|apt(-get)?|tee|mv|cp|rm|chmod|chown|sed -i|restart|up -d|compose [^\n]*\b(start|stop|down|kill))\b|(?<![0-9&])>(?!&)|[0-9]>(?!&|/dev/null)"
+
+    def plays(self, name):
+        return re.findall(r"ansible-playbook (playbooks/[\w.-]+)", (WF / name).read_text())
+
+    def tasks(self, tasks):
+        for t in tasks or []:
+            yield t
+            for part in ("block", "rescue", "always"):
+                yield from self.tasks(t.get(part))
+
+    def test_verify_holds_no_write_step(self):
+        doc = workflow("platform-verify.yml")
+        text = (WF / "platform-verify.yml").read_text()
+        self.assertEqual(doc["permissions"], {"contents": "read"})
+        self.assertEqual(list(doc["jobs"]), ["external", "tailnet"])
+        for name, job in doc["jobs"].items():
+            self.assertNotIn("permissions", job, name)
+        self.assertEqual(set(re.findall(r"secrets\.(\w+)", text)), {"DIGITALOCEAN_READ_TOKEN", "DEPLOY_SSH_KEY", "SOPS_AGE_SSH_PRIVATE_KEY"})
+        for banned in ("secrets[", "github.token", "GITHUB_TOKEN", "DIGITALOCEAN_TOKEN", "PUSH_TOKEN", "state_token", "x-access-token",
+                       "push-rebase", "upload-artifact", "backup", "systemctl", "--tags", "edge_connect"):
+            self.assertNotIn(banned, yaml.safe_dump(doc))  # the parsed workflow: its header comment names the drill's workflow
+        runs = "\n".join(s.get("run", "") for job in doc["jobs"].values() for s in job["steps"])
+        self.assertNotRegex(runs, r"\bgit\b")
+        self.assertNotRegex(runs, r"\b(add|commit|push|scp|rsync)\b")
+        self.assertNotRegex(runs, r"curl[^\n|]*(-X|--request|-d|--data)\b(?![^\n]*api/firstfactor)")  # the one POST is the login limit's probe
+        self.assertEqual(self.plays("platform-verify.yml"), ["playbooks/diag-stun.yml", "playbooks/verify-tailnet.yml"])
+
+    def test_verifys_plays_write_nothing_on_the_edge_but_a_test_node_they_remove(self):
+        changing = []
+        for name in self.plays("platform-verify.yml"):
+            first, play = yaml.safe_load((ROOT / name).read_text())
+            self.assertEqual(first["ansible.builtin.import_playbook"], "instance-check.yml", name)
+            self.assertFalse({"roles", "handlers", "pre_tasks", "post_tasks"} & set(play), name)
+            for t in self.tasks(play["tasks"]):
+                module = next((k for k in t if "." in k), None)
+                if module is None:
+                    self.assertTrue({"block"} <= set(t), (name, t.get("name")))
+                    continue
+                with self.subTest(play=name, task=t["name"]):
+                    self.assertIn(module, self.MODULES)
+                    self.assertNotIn("notify", t)
+                    if module in ("ansible.builtin.command", "ansible.builtin.shell"):
+                        line = t[module] if isinstance(t[module], str) else " ".join(map(str, t[module].get("argv", [])))
+                        if t.get("changed_when") is not False:
+                            changing.append((name, t["name"]))
+                        elif "docker rm -f {{ _node }}" not in line:
+                            self.assertNotRegex(line, self.WRITES)
+        self.assertEqual(changing, [("playbooks/verify-tailnet.yml", n) for n in (
+            "Mint single-use ephemeral tag:ci key (10 minutes)", "Start test node", "Take the node offline without logging out")])
+
+    def test_the_drill_is_the_only_workflow_that_runs_the_backup(self):
+        self.assertEqual([f.name for f in sorted(WF.glob("*.yml")) if "backup-now" in f.read_text()], ["platform-backup-drill.yml"])
+        doc = workflow("platform-backup-drill.yml")
+        self.assertEqual(doc["permissions"], {"contents": "read"})
+        self.assertEqual(list(doc["jobs"]), ["drill"])
+        job = doc["jobs"]["drill"]
+        self.assertEqual(job["environment"], "${{ inputs.environment }}")
+        self.assertNotIn("permissions", job)
+        names = [s.get("name", s.get("uses", s.get("run"))) for s in job["steps"]]
+        self.assertEqual(names, [CHECKOUT, CHECKOUT, "./platform/.github/actions/setup", "Credentials", "scripts/runner-tailnet.sh up",
+                                 "Encrypted backup, push, and restore into a scratch container", "scripts/runner-tailnet.sh down"])
+        self.assertEqual(job["steps"][5]["run"], self.DRILL)
+        self.assertEqual(job["steps"][6]["if"], "always()")
+        text = (WF / "platform-backup-drill.yml").read_text()
+        self.assertEqual(set(re.findall(r"secrets\.(\w+)", text)), {"DEPLOY_SSH_KEY", "SOPS_AGE_SSH_PRIVATE_KEY"})
+        for banned in ("secrets[", "github.token", "GITHUB_TOKEN", "DIGITALOCEAN", "PUSH_TOKEN", "push-rebase"):
+            self.assertNotIn(banned, text)
+        self.assertEqual(self.plays("platform-backup-drill.yml"), ["playbooks/backup-now.yml"])
 
 
 class Plan(unittest.TestCase):
@@ -595,6 +673,19 @@ class Pins(unittest.TestCase):
                 self.assertEqual(rc, 1, out)
                 for want in wants:
                     self.assertIn(want, out)
+
+    def test_a_deploy_caller_that_verifies_in_a_second_job_and_a_drill_caller_pass(self):
+        """The callers' shape since verify follows a tailnet deploy: both jobs of deploy.yml name the one platform commit."""
+        remote = "o/platform/.github/workflows/platform-{}.yml@{}"
+        deploy = {"name": "deploy", "on": {"workflow_dispatch": None}, "jobs": {
+            "deploy": {"uses": remote.format("deploy", SHA_A), "with": {"mode": "${{ inputs.mode }}"}, "secrets": "inherit"},
+            "verify": {"needs": "deploy", "if": "inputs.mode == 'tailnet'", "uses": remote.format("verify", SHA_A), "secrets": "inherit"}}}
+        files = {"deploy.yml": yaml.safe_dump(deploy), "backup-drill.yml": caller_text(remote.format("backup-drill", SHA_A))}
+        self.assertEqual(self.problems(files), (0, f"3 caller(s) at o/platform@{SHA_A}"))
+        deploy["jobs"]["verify"]["uses"] = remote.format("verify", SHA_B)
+        rc, out = self.problems({**files, "deploy.yml": yaml.safe_dump(deploy)})
+        self.assertEqual(rc, 1, out)
+        self.assertIn("more than one platform commit", out)
 
     def test_mismatched_pins_fail_check_instance(self):
         """Through scripts/check-instance.sh, on a copy of the example that calls the platform at two commits."""

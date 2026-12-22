@@ -432,6 +432,9 @@ class Callers(unittest.TestCase):
         self.assertEqual(self.problems(same), [])
         local = {"node-admin.yml": {"jobs": {"x": {"uses": "./.github/workflows/platform-node-admin.yml"}}}}
         self.assertEqual(self.problems(local), [])
+        verified = {"deploy.yml": {"jobs": {"deploy": {"uses": NODE_ADMIN_CALL.replace("node-admin", "deploy")},
+                                             "verify": {"needs": "deploy", "uses": NODE_ADMIN_CALL.replace("node-admin", "verify")}}}}
+        self.assertEqual(self.problems(verified), [])  # verify commits nothing: deploy's caller may call it in a second job
 
     def test_add_guest_rejects_other_jobs(self):
         for job in ({"runs-on": "ubuntu-24.04", "steps": [{"run": "true"}]},
