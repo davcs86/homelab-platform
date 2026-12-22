@@ -25,9 +25,9 @@ Pins live in three files, each line read by its shape, not by a YAML parser (EDG
 | `postgres` image for the app-VM DB probe (`db_probe_image`, runbook only) | 18.6-alpine, digest `10a5c69a…` | the DB host's major and minor (18.6, released 2026-08-13); Docker Hub lists only the current digest, the 2026-10-26 rebuild (base-image refresh), so the release is ≥ two weeks old but this digest is not |
 | PGDG apt signing key (`pgdg_apt_key_sha256`) | `ACCC4CF8.asc`, sha256 `01440685…`, fingerprint `B97B 0AFC AA1A 47F0 44F2 44A0 7FCC 7D46 ACCC 4CF8` | pinned 2026-12-01 after deploy #88 failed on a TLS handshake timeout to www.postgresql.org: without a checksum `get_url` re-requests the key on every run; with one, a matching `/etc/apt/keyrings/pgdg.asc` returns `ok` with no request (ansible-core 2.22.0, `get_url`). Verified three ways: the file fetched fresh, `sha256sum` of the existing keyring on the edge and the DB host (all identical), and its fingerprint against keyserver.ubuntu.com (the PGDG wiki names the key `ACCC4CF8`). If PGDG re-publishes the file, a host without the key fails the checksum until this is bumped |
 | ansible-core | 2.22.0 | released 2026-11-02, newest ≥ 2 weeks |
-| jsonschema (controller, `requirements.txt`) | 4.26.0 | released 2026-01-07, the newest release; validates tenant manifests and the registry against `schemas/*.schema.json` (Draft 2020-12) in `scripts/tenant_model.py`. Its other dependencies (`attrs`, `rpds-py`, `jsonschema-specifications`) are left to pip, like ansible-core's |
-| referencing (controller, `requirements.txt`) | 0.37.0 | released 2025-10-13, the newest release, and what jsonschema 4.26.0 resolves `$ref` with; `scripts/tenant_model.py` imports it to refuse a declared schema whose `$ref` does not resolve |
-| ldap3 (tests only, `requirements.txt`) | 2.9.1 | released 2021-07-18, the newest release (PyPI, checked 2026-12-02); the LDAP client with which `scripts/sso-stack-test.py` binds to the pinned lldap over verified LDAPS as a tenant's account (Task 9). Its one dependency, `pyasn1`, is left to pip |
+| jsonschema (controller, `requirements.in`) | 4.26.0 | released 2026-01-07, the newest release; validates tenant manifests and the registry against `schemas/*.schema.json` (Draft 2020-12) in `scripts/tenant_model.py`. Its other dependencies (`attrs`, `rpds-py`, `jsonschema-specifications`) are pinned with hashes in the compiled `requirements.txt`, like ansible-core's ([Controller packages](#controller-packages)) |
+| referencing (controller, `requirements.in`) | 0.37.0 | released 2025-10-13, the newest release, and what jsonschema 4.26.0 resolves `$ref` with; `scripts/tenant_model.py` imports it to refuse a declared schema whose `$ref` does not resolve |
+| ldap3 (tests only, `requirements-dev.in`) | 2.9.1 | released 2021-07-18, the newest release (PyPI, checked 2026-12-02); the LDAP client with which `scripts/sso-stack-test.py` binds to the pinned lldap over verified LDAPS as a tenant's account (Task 9). Its one dependency, `pyasn1`, is pinned with hashes in the compiled `requirements-dev.txt` |
 | collections | general 13.4.0, docker 5.3.0, posix 2.2.2, sops 2.4.0, crypto 3.4.0 | newest ≥ 2 weeks |
 | sops | 3.13.3 | SSH-key age recipients need ≥ 3.10 |
 | age (on edge) | Ubuntu archive 1.2.1 | supports ssh-ed25519 recipients |
@@ -80,10 +80,32 @@ characters, or 64 for a SHA-256 repository (the registry's `commit` takes either
 A private source needs the optional secret `TENANT_READ_TOKEN` (read access to that repository), which the caller passes
 with `secrets: inherit`.
 
+## Controller packages
+
+The runner's Python packages are two sets, each written by hand as exact pins in a `.in` file and compiled by pip-tools
+into a `.txt` that pins every dependency with its hashes; both are installed with `pip install --require-hashes`.
+
+- `requirements.in` → `requirements.txt`: what a deploy runs (ansible-core, jmespath, jsonschema, referencing, and bcrypt
+  for the secrets bootstrap). The `setup` action installs it unless told otherwise, so a job that holds a deploy's
+  secrets has no linter and no test package.
+- `requirements-dev.in` → `requirements-dev.txt`: the same set, held to the versions `requirements.txt` compiled
+  (`-c requirements.txt`), plus ldap3, ansible-lint and yamllint. The platform's CI installs it (`requirements: dev`).
+
+To compile after editing a `.in`, on Python 3.13 (the runner's), the deploy's set first:
+
+```
+pip-compile --generate-hashes --output-file=requirements.txt --strip-extras requirements.in
+pip-compile --generate-hashes --output-file=requirements-dev.txt --strip-extras requirements-dev.in
+```
+
+pip-compile keeps a version the `.txt` already holds, so only what the `.in` changed moves. The dependencies' versions
+were first compiled on 2026-12-22 from the releases PyPI had on 2026-12-08, two weeks before, as for every other pin.
+
 ## Dependabot
 
 `.github/dependabot.yml` proposes weekly bumps, each at least 14 days after release (`cooldown`), for the GitHub
-Actions pins (`.github/workflows`, `.github/actions/setup`) and `requirements.txt`. It does not cover what it cannot
+Actions pins (`.github/workflows`, `.github/actions/setup`) and the controller packages (it edits a `.in` and runs
+pip-compile for its `.txt`, hashes included, or moves a dependency in a `.txt` alone). It does not cover what it cannot
 parse: the three pin files above (digests, checksums, apt versions), `requirements.yml` (Galaxy collections), the
 Caddy Dockerfile (its images arrive as build args from `versions.yml`) and the Jinja compose templates. Merge a
 Dependabot PR only after updating the matching row above in the same PR (`scripts/requirements-rows-test.py` fails it

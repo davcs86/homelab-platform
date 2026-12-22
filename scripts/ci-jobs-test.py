@@ -38,7 +38,7 @@ class Suites(unittest.TestCase):
 
     def test_lint_runs_no_suite_and_unit_runs_them_without_bytecode(self):
         self.assertEqual(TEST.findall(runs("lint")), [])
-        self.assertEqual(runs("lint").split(), ["pip", "install", "-r", "requirements.txt", "scripts/install-collections.sh", "scripts/lint.sh"])
+        self.assertEqual(runs("lint").split(), ["pip", "install", "--require-hashes", "-r", "requirements-dev.txt", "scripts/install-collections.sh", "scripts/lint.sh"])
         self.assertTrue(TEST.findall(runs("unit")))
         self.assertEqual(JOBS["unit"]["env"]["PYTHONDONTWRITEBYTECODE"], "1")
         for job in ("lint", "unit"):

@@ -91,7 +91,7 @@ Read only the row that matches the task.
 ## Commands
 
 - `scripts/lint.sh` runs every linter of CI's `lint` job, and is that job's only step: run it before pushing. It needs
-  `requirements.txt` and the collections installed (`scripts/install-collections.sh`), `shellcheck` on `PATH`, and the network.
+  `requirements-dev.txt` and the collections installed (`scripts/install-collections.sh`), `shellcheck` on `PATH`, and the network.
 
 ## Teardown
 

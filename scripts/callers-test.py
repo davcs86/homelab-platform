@@ -60,7 +60,7 @@ def run_callers(directory):
 
 
 INSTANCE_STEP = "Instance directory for the later steps (scripts/instance.sh)"
-PLATFORM_STEP = "This repository's root and the hash of its collection pins"
+PLATFORM_STEP = "This repository's root, its requirements file and the hash of its collection pins"
 SETUP_PYTHON = "actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0"
 
 
@@ -90,7 +90,7 @@ class Actions(unittest.TestCase):
         self.assertEqual(action_step("setup", INSTANCE_STEP), action_step("instance", INSTANCE_STEP))
         steps = [s.get("name", s.get("run", s.get("uses"))) for s in action("setup")["runs"]["steps"]]
         install = next(s for s in steps if "pip install" in s)
-        self.assertEqual(install, 'cd "$GITHUB_ACTION_PATH/../../.." && pip install -r requirements.txt')
+        self.assertEqual(install, 'pip install --require-hashes -r "$REQUIREMENTS_FILE"')
         self.assertLess(steps.index(install), steps.index(INSTANCE_STEP))
 
     def test_the_setup_action_caches_pip_and_the_collections_by_its_own_repositorys_files(self):
@@ -99,9 +99,11 @@ class Actions(unittest.TestCase):
         root, python, pip, cache, galaxy = steps[:5]
         self.assertEqual((root["name"], root["id"]), (PLATFORM_STEP, "platform"))
         self.assertEqual(python["uses"], SETUP_PYTHON)
+        self.assertEqual(root["env"], {"REQUIREMENTS": "${{ inputs.requirements }}"})
         self.assertEqual(python["with"], {"python-version": "3.13", "cache": "pip",
-                                          "cache-dependency-path": "${{ steps.platform.outputs.root }}/requirements.txt"})
-        self.assertEqual(pip["run"], 'cd "$GITHUB_ACTION_PATH/../../.." && pip install -r requirements.txt')
+                                          "cache-dependency-path": "${{ steps.platform.outputs.requirements }}"})
+        self.assertEqual((pip["env"], pip["run"]), ({"REQUIREMENTS_FILE": "${{ steps.platform.outputs.requirements }}"},
+                                                    'pip install --require-hashes -r "$REQUIREMENTS_FILE"'))
         self.assertRegex(cache["uses"], r"^actions/cache@[0-9a-f]{40}$")
         self.assertEqual((cache["id"], cache["with"]), ("collections", {"path": "${{ steps.platform.outputs.root }}/collections",
                                                                         "key": "collections-${{ steps.platform.outputs.collections }}"}))
@@ -110,25 +112,54 @@ class Actions(unittest.TestCase):
         self.assertEqual([s for s in steps if "install-collections" in s.get("run", "")], [galaxy])
         self.assertIn(" -p collections ", (ROOT / "scripts/install-collections.sh").read_text())  # the directory cached
 
+    def platform_step(self, d, ws, where, requirements):
+        """The action's first step for a platform at `where` in the workspace `ws`: (rc, what it wrote to GITHUB_OUTPUT, stdout)."""
+        out = Path(d, "out")
+        out.write_text("")
+        # as the runner spells a local action's path: the workspace, then the `uses` value
+        env = child_env({"GITHUB_ACTION_PATH": f"{ws}/./{where.relative_to(ws) / '.github/actions/setup'}", "GITHUB_OUTPUT": str(out),
+                         "REQUIREMENTS": requirements})
+        r = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", action_step("setup", PLATFORM_STEP)["run"]],
+                           cwd=ws, env=env, capture_output=True, text=True, check=False)
+        return r.returncode, out.read_text(), r.stdout + r.stderr
+
     def test_the_cache_paths_and_key_resolve_from_a_platform_inside_the_callers_checkout(self):
         """The root is a path without `..` (the cache actions' glob refuses one); the key is the hash of the platform's own requirements.yml."""
-        script = action_step("setup", PLATFORM_STEP)["run"]
         with tempfile.TemporaryDirectory() as d:
             ws = Path(d).resolve() / "ws"
             for root, text in ((ws, "caller's\n"), (ws / "platform", "platform's\n")):
                 (root / ".github/actions/setup").mkdir(parents=True)
                 (root / "requirements.yml").write_text(text)
             for where in (ws / "platform", ws):
-                with self.subTest(where=where.name):
-                    out = Path(d, "out")
-                    out.write_text("")
-                    # as the runner spells a local action's path: the workspace, then the `uses` value
-                    env = child_env({"GITHUB_ACTION_PATH": f"{ws}/./{where.relative_to(ws) / '.github/actions/setup'}", "GITHUB_OUTPUT": str(out)})
-                    r = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", script], cwd=ws, env=env,
-                                       capture_output=True, text=True, check=False)
-                    self.assertEqual(r.returncode, 0, r.stderr)
-                    digest = hashlib.sha256((where / "requirements.yml").read_bytes()).hexdigest()
-                    self.assertEqual(out.read_text(), f"root={where}\ncollections={digest}\n")
+                for requirements, file in (("deploy", "requirements.txt"), ("dev", "requirements-dev.txt")):
+                    with self.subTest(where=where.name, requirements=requirements):
+                        rc, out, said = self.platform_step(d, ws, where, requirements)
+                        self.assertEqual(rc, 0, said)
+                        digest = hashlib.sha256((where / "requirements.yml").read_bytes()).hexdigest()
+                        self.assertEqual(out, f"root={where}\nrequirements={where}/{file}\ncollections={digest}\n")
+
+    def test_the_setup_action_installs_the_deploys_packages_unless_asked_for_dev(self):
+        """A job that holds a deploy's secrets gets no linter by saying nothing; any other value stops before pip."""
+        self.assertEqual(action("setup")["inputs"]["requirements"]["default"], "deploy")
+        with tempfile.TemporaryDirectory() as d:
+            ws = Path(d).resolve() / "ws"
+            (ws / ".github/actions/setup").mkdir(parents=True)
+            (ws / "requirements.yml").write_text("x\n")
+            for value in ("", "all", "requirements-dev.txt", "dev "):
+                with self.subTest(value=value):
+                    rc, out, said = self.platform_step(d, ws, ws, value)
+                    self.assertEqual((rc, out), (1, ""), said)
+                    self.assertIn(f"::error::setup: requirements is deploy or dev, not '{value}'", said)
+        for name in CALLED:  # the reusable workflows run for an instance: none asks for dev
+            for job in workflow(name)["jobs"].values():
+                for s in job["steps"]:
+                    if str(s.get("uses", "")).endswith("/.github/actions/setup"):
+                        self.assertNotIn("requirements", s.get("with", {}), name)
+            self.assertNotIn("requirements-dev.txt", (WF / name).read_text(), name)
+        for job in workflow("ci.yml")["jobs"].values():  # the platform's own CI runs tests and linters
+            for s in job.get("steps", []):
+                if s.get("uses") == "./.github/actions/setup":
+                    self.assertEqual(s["with"], {"requirements": "dev"})
 
     def test_pins_are_read_from_the_actions_own_repository(self):
         for step in ("sops (pinned, checksum-verified)", "tailscale (pinned, checksum-verified)"):

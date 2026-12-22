@@ -884,7 +884,7 @@ class ManifestValuesAreNeverJinja(unittest.TestCase):
     Caddyfile literally. A trusted extra var holding the same text is templated, which shows the check can see it."""
 
     def test_on_the_pinned_ansible_core(self):
-        pin = re.search(r"^ansible-core==(\S+)$", (ROOT / "requirements.txt").read_text(), re.M).group(1)
+        pin = re.search(r"^ansible-core==(\S+)$", (ROOT / "requirements.in").read_text(), re.M).group(1)
         version = run(ansible_playbook(), "--version").stdout.split("[core ")[1].split("]")[0]
         self.assertEqual(version, pin, "run this test on the pinned ansible-core")
         d = Path(tempfile.mkdtemp())

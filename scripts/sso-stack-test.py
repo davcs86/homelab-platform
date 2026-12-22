@@ -617,7 +617,7 @@ def ldap3():
     import warnings
     with warnings.catch_warnings():  # its pyasn1 imports warn at import time
         warnings.simplefilter("ignore", DeprecationWarning)
-        import ldap3 as module  # requirements.txt, tests only
+        import ldap3 as module  # requirements-dev.in, tests only
     import ldap3.core.tls as tls
     if not getattr(tls.create_default_context, "lenient", False):
         strict = tls.create_default_context
