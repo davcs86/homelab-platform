@@ -819,3 +819,8 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
   released later let a refresh copy the previous version's example into the template, and its `check-instance` failed
   against the callers' newer pins. Release only through the platform's `release` workflow, which creates the tag and the
   release in one call once CI Gate is green on `main`; never push a `v*` tag by hand.
+
+- **A GitHub runner may hold `127.0.0.2:443`.** Some `ubuntu-24.04` runners run `outbound-proxy` there, and Linux then
+  refuses a wildcard `:443` bind, so a host-network Caddy never starts. Every test that starts one
+  (`caddy-routing-test`, `tenant-stack-test`'s Core) passes `caddy_test_bind=127.0.0.1`, which renders `default_bind`;
+  production never sets it and still listens on every address.
