@@ -310,6 +310,20 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
   every line in memory and writes only if `check_instance.caller_pins` then finds one commit. The token can push workflow
   files, so it sits in the `platform-bump` environment, which only `main` may use; schedule, 14-day cooldown and token are
   the owner's choices (2026-12-08).
+- **The owner's own releases wait out no cooldown, and a release asks the instance to pin it** (owner, 2026-12-22). The 14 days
+  guard against a third party's bad release and stay for Dependabot's actions and packages and for tenant images;
+  `bump_platform.COOLDOWN_DAYS` is 0, kept as a name because `homelab-proxmox`'s `bump_proxmox.py` reads it. After publishing,
+  `release.yml`'s `pin` job runs `scripts/release-dispatch.sh`, which dispatches the instance's `bump-platform.yml` on `main` with the
+  new tag. The instance's name and the token are the secrets `INSTANCE_REPOSITORY` and `INSTANCE_DISPATCH_TOKEN` of the
+  `release` environment (only `main` may use it): this repository is public, so are its logs, and a secret is masked in
+  them where a variable is not. The token is fine-grained, for that one repository, Actions read and write. With
+  neither secret the job says so and passes; a dispatch that fails leaves the release published and the run red.
+- **Release notes open with what an operator must do** (2026-12-22). `scripts/release-notes.sh` takes GitHub's generated notes and
+  puts above them the `## Operator actions` section of each pull request they link (up to the next `#` or `##` heading; empty
+  or `None` is left out). A section, not a label: the text has to be written somewhere, a label would only mark the pull request,
+  and labels are repository state a fork or the template would not have. A commit pushed without a pull request is not in the
+  generated notes, so it can carry none. `bump-platform.sh` puts the notes of every release above the callers' tag comment, up
+  to the one it pins, in the bump PR's body (`bump_platform.py notes`), newest first; past 50,000 characters the older ones are links.
 - **The cutover froze this repository by removal and left the strip to stage 6** (stage 4, task 7). #241 removed the
   platform callers instead of disabling the workflows, so nothing here can deploy the edge; its `workflow_call`
   workflows stay as the platform's source. Step 8 (strip) waits for stage 6 (owner, 2026-12-08). The record is the private repo's `docs/cutover-2026.md`.

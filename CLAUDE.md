@@ -97,3 +97,5 @@ Read only the row that matches the task.
 
 If a change alters behaviour a doc above describes, update that doc in the same PR, and re-read every doc you
 touched against the code before pushing. A new hard-won trap gets one entry in `docs/decisions.md`.
+What an operator must do when taking the release (fill a new secret key, run a step by hand) goes under a
+`## Operator actions` heading in the PR body: the release notes and the instance's bump PR repeat it.

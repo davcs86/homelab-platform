@@ -14,7 +14,7 @@ refuse() {
 
 repo_root="$(git -C "$PLATFORM_INSTANCE_DIR" rev-parse --show-toplevel)"
 workflows="${repo_root}/.github/workflows"
-# Every page: with more than 100 releases younger than the cooldown, the one to pin is not on the first.
+# Every page: a named release may be past the first hundred.
 releases="[]" page=1
 while :; do
   batch="$(gh api "repos/${PLATFORM_REPOSITORY}/releases?per_page=100&page=${page}")" || refuse "could not list ${PLATFORM_REPOSITORY}'s releases"
@@ -25,7 +25,7 @@ while :; do
 done
 tag="$(python3 scripts/bump_platform.py pick --now "$(date +%s)" --tag "${TAG:-}" <<<"$releases")" || refuse "no release to pin"
 if [ -z "$tag" ]; then
-  echo "No platform release is out the cooldown yet; nothing to propose." | tee -a "$GITHUB_STEP_SUMMARY"
+  echo "The platform has no release yet; nothing to propose." | tee -a "$GITHUB_STEP_SUMMARY"
   exit 0
 fi
 commit="$(gh api "repos/${PLATFORM_REPOSITORY}/commits/${tag}" --jq .sha)" || refuse "could not resolve ${tag} to a commit"
@@ -35,10 +35,12 @@ out="$(python3 scripts/bump_platform.py rewrite --workflows "$workflows" --repos
   --commit "$commit" --tag "$tag")" || refuse "the callers could not be moved to ${tag}"
 changed="$(sed -n 's/^changed=//p' <<<"$out")"
 previous="$(sed -n 's/^previous=//p' <<<"$out")"
+previous_tag="$(sed -n 's/^previous_tag=//p' <<<"$out")"
 if [ "$changed" != true ]; then
   echo "The callers already pin ${PLATFORM_REPOSITORY} ${tag} or a newer release." | tee -a "$GITHUB_STEP_SUMMARY"
   exit 0
 fi
+notes="$(python3 scripts/bump_platform.py notes --tag "$tag" --after "$previous_tag" <<<"$releases")" || refuse "could not collect the release notes"
 
 branch="bump/platform"
 title="Bump the platform to ${tag}"
@@ -72,6 +74,10 @@ git -C "$repo_root" push --force "https://x-access-token:${GH_TOKEN}@github.com/
   echo "Every caller moves together, the home callers' \`platform_ref\` included. Merging deploys nothing: run \`deploy\` with"
   echo "\`mode: plan\` afterwards, then \`deploy\` (tailnet)."
   echo "This branch is rebuilt by the bump-platform workflow; commits added to it by hand are lost."
+  echo
+  echo "The notes of every release this moves past or to, newest first; do each one's operator actions:"
+  echo
+  printf '%s\n' "$notes"
 } >"$RUNNER_TEMP/bump-body.md"
 if [ -n "$open_number" ]; then
   gh api -X PATCH "repos/${GITHUB_REPOSITORY}/pulls/${open_number}" -f title="$title" -F body=@"$RUNNER_TEMP/bump-body.md" >/dev/null

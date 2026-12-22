@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# release-guard.sh: prints the commit release.yml may tag as v$VERSION, or refuses. The commit is main's head; it
-# passes only run from main, with a version above every vX.Y.Z tag, and with the newest CI Gate run on it green.
-# A CI Gate still running is waited for (RELEASE_GUARD_WAIT_SECONDS, default 1500), not refused.
-# Reads only; needs gh authenticated (GH_TOKEN; contents and checks: read) and GITHUB_REPOSITORY, GITHUB_REF, VERSION.
+# release-guard.sh: prints sha= (main's head, which release.yml may tag) and version= (no v), or refuses. It passes only run
+# from main, with the newest CI Gate run on that commit green (one still running is waited for: RELEASE_GUARD_WAIT_SECONDS,
+# default 1500) and a version above every vX.Y.Z tag: VERSION or, when empty, the newest tag raised by BUMP (patch or minor).
+# Reads only; needs gh authenticated (GH_TOKEN; contents and checks: read) and GITHUB_REPOSITORY, GITHUB_REF.
 set -euo pipefail
 
 refuse() { echo "::error::$1" >&2; exit 1; }
@@ -11,13 +11,24 @@ wait_seconds="${RELEASE_GUARD_WAIT_SECONDS:-1500}"
 poll_seconds="${RELEASE_GUARD_POLL_SECONDS:-20}"
 
 [ "${GITHUB_REF:-}" = refs/heads/main ] || refuse "a release runs from main, not '${GITHUB_REF:-}'"
-[[ "${VERSION:-}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || refuse "the version is X.Y.Z"
+version="${VERSION:-}"
+if [ -n "$version" ] || [[ ! "${BUMP:-}" =~ ^(patch|minor)$ ]]; then
+  [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || refuse "the version is X.Y.Z; without one, bump is patch or minor"
+fi
 
 tags="$(gh api "repos/$repo/git/matching-refs/tags/v" --jq '.[].ref')" || refuse "could not list the tags of $repo; nothing released"
 newest="$(sed -n 's|^refs/tags/v\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)$|\1|p' <<<"$tags" | sort -V | tail -n 1)"
-! grep -qx "refs/tags/v$VERSION" <<<"$tags" || refuse "v$VERSION already exists"
-if [ -n "$newest" ] && [ "$(printf '%s\n%s\n' "$newest" "$VERSION" | sort -V | tail -n 1)" != "$VERSION" ]; then
-  refuse "v$VERSION is not above the newest tag, v$newest"
+if [ -z "$version" ]; then
+  [ -n "$newest" ] || refuse "no vX.Y.Z tag to raise; name the first version"
+  IFS=. read -r major minor patch <<<"$newest"
+  case "$BUMP" in
+    minor) version="$((10#$major)).$((10#$minor + 1)).0" ;;
+    patch) version="$((10#$major)).$((10#$minor)).$((10#$patch + 1))" ;;
+  esac
+fi
+! grep -qx "refs/tags/v$version" <<<"$tags" || refuse "v$version already exists"
+if [ -n "$newest" ] && [ "$(printf '%s\n%s\n' "$newest" "$version" | sort -V | tail -n 1)" != "$version" ]; then
+  refuse "v$version is not above the newest tag, v$newest"
 fi
 
 sha="$(gh api "repos/$repo/commits/main" --jq .sha)" || refuse "could not read main's head"
@@ -35,4 +46,4 @@ while :; do
   sleep "$poll_seconds"
   waited=$((waited + (poll_seconds > 0 ? poll_seconds : 1)))
 done
-echo "$sha"
+printf 'sha=%s\nversion=%s\n' "$sha" "$version"

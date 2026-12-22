@@ -1,19 +1,25 @@
 ---
 name: release
 
-# Tags the platform: a manual run from main with a version above every tag, once CI Gate is green on main's head
-# (scripts/release-guard.sh); it tags that commit and publishes a release whose notes are the commits since the last.
+# Tags main's head once CI Gate is green on it (scripts/release-guard.sh): the version typed, or the newest tag raised by `bump`.
+# Then publishes the release (scripts/release-notes.sh) and asks the instance to pin it (scripts/release-dispatch.sh).
 on:
   workflow_dispatch:
     inputs:
       version:
-        description: The version to release, without the v (for example 0.1.0)
+        description: The version to release, without the v (for example 0.1.0); empty raises the newest tag by `bump`
         type: string
-        required: true
+        default: ""
+      bump:
+        description: The part of the newest tag's version to raise when no version is typed
+        type: choice
+        options: [patch, minor]
+        default: patch
 
 permissions:
   contents: write
   checks: read
+  pull-requests: read
 
 concurrency:
   group: release
@@ -23,21 +29,43 @@ jobs:
   release:
     runs-on: ubuntu-24.04
     timeout-minutes: 40  # above the guard's wait for CI Gate (25 minutes)
+    outputs:
+      version: ${{ steps.guard.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
-      - name: The commit this release may tag (scripts/release-guard.sh); a CI Gate still running is waited for
+      - name: The commit and version this release may tag (scripts/release-guard.sh); a CI Gate still running is waited for
+        id: guard
         env:
           VERSION: ${{ inputs.version }}
+          BUMP: ${{ inputs.bump }}
           GH_TOKEN: ${{ github.token }}
-        run: |
-          sha="$(scripts/release-guard.sh)"
-          echo "SHA=$sha" >> "$GITHUB_ENV"
+        run: scripts/release-guard.sh >> "$GITHUB_OUTPUT"
       - name: Tag and publish
         env:
-          VERSION: ${{ inputs.version }}
+          VERSION: ${{ steps.guard.outputs.version }}
+          SHA: ${{ steps.guard.outputs.sha }}
           GH_TOKEN: ${{ github.token }}
         run: |
+          scripts/release-notes.sh > "$RUNNER_TEMP/notes.md"
           gh api -X POST "repos/$GITHUB_REPOSITORY/releases" -f tag_name="v$VERSION" -f target_commitish="$SHA" \
-            -f name="v$VERSION" -F generate_release_notes=true >/dev/null
+            -f name="v$VERSION" -F body=@"$RUNNER_TEMP/notes.md" >/dev/null
+
+  pin:
+    needs: release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: release
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Ask the instance's bump-platform workflow to pin the release (scripts/release-dispatch.sh)
+        env:
+          VERSION: ${{ needs.release.outputs.version }}
+          INSTANCE_REPOSITORY: ${{ secrets.INSTANCE_REPOSITORY }}
+          GH_TOKEN: ${{ secrets.INSTANCE_DISPATCH_TOKEN }}
+        run: scripts/release-dispatch.sh

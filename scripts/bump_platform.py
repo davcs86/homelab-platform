@@ -2,10 +2,12 @@
 """Moves an instance's callers to one platform release; run by scripts/bump-platform.sh.
 
   bump_platform.py pick --now <unix> [--tag vX.Y.Z]    releases JSON (GitHub's list) on stdin; prints the tag to pin,
-      or nothing while no release is out the cooldown
+      or nothing while there is no release
   bump_platform.py rewrite --workflows <dir> --repository <owner/name> --commit <sha> --tag vX.Y.Z
       rewrites every platform `uses:` and home `platform_ref:` line; prints changed=, previous= and writes nothing
-      unless check_instance's caller rule then holds at <repository>@<commit>"""
+      unless check_instance's caller rule then holds at <repository>@<commit>; previous_tag= is the callers' tag comment
+  bump_platform.py notes --tag vX.Y.Z [--after vA.B.C]    releases JSON on stdin; prints the notes of every release
+      above --after up to --tag, newest first (of --tag alone without --after)"""
 import argparse
 import datetime
 import json
@@ -18,10 +20,11 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import check_instance  # noqa: E402
 
-COOLDOWN_DAYS = 14  # the owner's choice (2026-12-08): a scheduled bump pins only a release out this long
+COOLDOWN_DAYS = 0  # the owner's own releases wait out no cooldown; homelab-proxmox's bump reads this name too
 TAG = re.compile(r"v[0-9]+\.[0-9]+\.[0-9]+")
 COMMIT = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 REPOSITORY = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+")
+NOTES_MAX = 50000  # a pull request's body holds 65536 characters
 
 
 class BumpError(Exception):
@@ -35,8 +38,7 @@ def _version(tag):
 def pick(releases, now, tag=""):
     """The tag to pin: the named one if it is a published release, else the highest released COOLDOWN_DAYS or more ago
     (None if there is none)."""
-    published = [r for r in releases if isinstance(r, dict) and not r.get("draft") and not r.get("prerelease")
-                 and isinstance(r.get("tag_name"), str) and TAG.fullmatch(r["tag_name"]) and r.get("published_at")]
+    published = _published(releases)
     if tag:
         if not TAG.fullmatch(tag):
             raise BumpError("tag is not vX.Y.Z")
@@ -47,6 +49,41 @@ def pick(releases, now, tag=""):
     old = [r["tag_name"] for r in published
            if datetime.datetime.fromisoformat(r["published_at"].replace("Z", "+00:00")).timestamp() <= cutoff]
     return max(old, key=_version) if old else None
+
+
+def _published(releases):
+    return [r for r in releases if isinstance(r, dict) and not r.get("draft") and not r.get("prerelease")
+            and isinstance(r.get("tag_name"), str) and TAG.fullmatch(r["tag_name"]) and r.get("published_at")]
+
+
+def notes(releases, tag, after=""):
+    """Markdown: the notes of every published release above `after` up to `tag`, newest first; past NOTES_MAX, links."""
+    for value in (tag, after or tag):
+        if not TAG.fullmatch(value):
+            raise BumpError("tag is not vX.Y.Z")
+    low = _version(after) if after else None
+    out, size = [], 0
+    for r in sorted(_published(releases), key=lambda r: _version(r["tag_name"]), reverse=True):
+        version = _version(r["tag_name"])
+        if version > _version(tag) or (version <= low if low is not None else version != _version(tag)):
+            continue
+        body = str(r.get("body") or "").replace("\r\n", "\n").strip() or "(no notes)"
+        size += len(body)
+        if size > NOTES_MAX:
+            body = f"Notes not shown, this pull request's body is full: {r.get('html_url') or 'see the release'}"
+        out.append(f"# {r['tag_name']}\n\n{body}\n")
+    return "\n".join(out)
+
+
+def _pinned_tags(texts, repository):
+    return {m for t in texts for m in re.findall(
+        rf"^\s*uses:\s*{re.escape(repository)}/\.github/workflows/platform-[\w.-]+\.yml@[0-9a-f]+[ \t]+#[ \t]*(v[0-9]+\.[0-9]+\.[0-9]+)\s*$", t, re.M)}
+
+
+def pinned_tag(workflows, repository):
+    """The highest release the callers' trailing comments name, or "" when none carries one."""
+    tags = _pinned_tags([p.read_text() for p in sorted(Path(workflows).glob("*.y*ml")) if p.is_file()], repository)
+    return max(tags, key=_version) if tags else ""
 
 
 def _rewrite_text(text, repository, commit, tag):
@@ -77,8 +114,7 @@ def rewrite(workflows, repository, commit, tag):
         rf"^\s*uses:\s*{re.escape(repository)}/\.github/workflows/platform-[\w.-]+\.yml@([0-9a-f]+)", t, re.M)})
     if len(previous) != 1:
         raise BumpError(f"no caller calls {repository}'s platform workflows")
-    pinned = {m for t in before.values() for m in re.findall(
-        rf"^\s*uses:\s*{re.escape(repository)}/\.github/workflows/platform-[\w.-]+\.yml@[0-9a-f]+[ \t]+#[ \t]*(v[0-9]+\.[0-9]+\.[0-9]+)\s*$", t, re.M)}
+    pinned = _pinned_tags(before.values(), repository)
     if any(_version(p) > _version(tag) for p in pinned):  # never a downgrade: a newer release was pinned by hand
         return False, previous[0]
     with tempfile.TemporaryDirectory() as d:
@@ -106,19 +142,27 @@ def main(argv=None):
     r = sub.add_parser("rewrite")
     for flag in ("--workflows", "--repository", "--commit", "--tag"):
         r.add_argument(flag, required=True)
+    n = sub.add_parser("notes")
+    n.add_argument("--tag", required=True)
+    n.add_argument("--after", default="")
     args = parser.parse_args(argv)
     try:
+        if args.cmd == "rewrite":
+            previous_tag = pinned_tag(args.workflows, args.repository)
+            changed, previous = rewrite(args.workflows, args.repository, args.commit, args.tag)
+            print(f"changed={str(changed).lower()}\nprevious={previous}\nprevious_tag={previous_tag}")
+            return 0
+        try:
+            releases = json.load(sys.stdin)
+        except json.JSONDecodeError:
+            raise BumpError("the releases list is not JSON") from None
+        releases = releases if isinstance(releases, list) else []
         if args.cmd == "pick":
-            try:
-                releases = json.load(sys.stdin)
-            except json.JSONDecodeError:
-                raise BumpError("the releases list is not JSON") from None
-            tag = pick(releases if isinstance(releases, list) else [], args.now, args.tag)
+            tag = pick(releases, args.now, args.tag)
             if tag:
                 print(tag)
         else:
-            changed, previous = rewrite(args.workflows, args.repository, args.commit, args.tag)
-            print(f"changed={str(changed).lower()}\nprevious={previous}")
+            print(notes(releases, args.tag, args.after), end="")
     except BumpError as e:
         print(f"bump_platform: {e}", file=sys.stderr)
         return 1

@@ -11,7 +11,7 @@ on:
         type: string
         default: .
       tag:
-        description: Pin this release (vX.Y.Z), skipping the cooldown; empty pins the newest release out 14 days
+        description: Pin this release (vX.Y.Z); empty pins the highest release
         type: string
         default: ""
 
