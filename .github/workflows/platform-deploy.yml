@@ -114,6 +114,10 @@ jobs:
           DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
           SOPS_KEY: ${{ secrets.SOPS_AGE_SSH_PRIVATE_KEY }}
         run: |
+          missing=""
+          [ -n "$DEPLOY_SSH_KEY" ] || missing="$missing DEPLOY_SSH_KEY"
+          [ -n "$SOPS_KEY" ] || missing="$missing SOPS_AGE_SSH_PRIVATE_KEY"
+          if [ -n "$missing" ]; then echo "::error::secret not set:$missing; nothing was written."; exit 1; fi
           install -d -m 0700 ~/.ssh
           printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/id_ed25519 && chmod 600 ~/.ssh/id_ed25519
           printf '%s\n' "$SOPS_KEY" > "$RUNNER_TEMP/sops_key" && chmod 600 "$RUNNER_TEMP/sops_key"
@@ -259,6 +263,10 @@ jobs:
           DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
           SOPS_KEY: ${{ secrets.SOPS_AGE_SSH_PRIVATE_KEY }}
         run: |
+          missing=""
+          [ -n "$DEPLOY_SSH_KEY" ] || missing="$missing DEPLOY_SSH_KEY"
+          [ -n "$SOPS_KEY" ] || missing="$missing SOPS_AGE_SSH_PRIVATE_KEY"
+          if [ -n "$missing" ]; then echo "::error::secret not set:$missing; nothing was written."; exit 1; fi
           install -d -m 0700 ~/.ssh
           printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/id_ed25519 && chmod 600 ~/.ssh/id_ed25519
           printf '%s\n' "$SOPS_KEY" > "$RUNNER_TEMP/sops_key" && chmod 600 "$RUNNER_TEMP/sops_key"

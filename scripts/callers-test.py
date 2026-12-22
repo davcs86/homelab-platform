@@ -348,6 +348,53 @@ class Confirm(unittest.TestCase):
             self.assertNotEqual(self.confirm(copy, edge).returncode, 0)
 
 
+class Credentials(unittest.TestCase):
+    """Review focus: a job that is missing a secret stops before a key file or GITHUB_ENV is written, naming the secret only."""
+
+    STEPS = {"platform-deploy.yml": ["deploy", "plan"], "platform-verify.yml": ["tailnet"], "platform-node-admin.yml": ["run"]}
+    ENV = {"DEPLOY_SSH_KEY": "${{ secrets.DEPLOY_SSH_KEY }}", "SOPS_KEY": "${{ secrets.SOPS_AGE_SSH_PRIVATE_KEY }}"}
+
+    def steps(self):
+        found = {(name, job): [s for s in workflow(name)["jobs"][job]["steps"] if s.get("name", "").startswith("Credentials")]
+                 for name, jobs in self.STEPS.items() for job in jobs}
+        every = [(name, job) for name in CALLED for job, j in workflow(name)["jobs"].items()
+                 if any(s.get("name", "").startswith("Credentials") for s in j["steps"])]
+        self.assertEqual(sorted(found), sorted(every))
+        for where, (step,) in found.items():
+            yield where, step
+
+    def run_step(self, step, **given):
+        with tempfile.TemporaryDirectory() as d:
+            home, temp, out = Path(d, "home"), Path(d, "temp"), Path(d, "env")
+            for made in (home, temp):
+                made.mkdir()
+            r = subprocess.run(["bash", "--noprofile", "--norc", "-e", "-c", step["run"]], cwd=d, capture_output=True, text=True, check=False,
+                               env=child_env({"HOME": str(home), "RUNNER_TEMP": str(temp), "GITHUB_ENV": str(out), **given}))
+            written = sorted(str(f.relative_to(d)) for f in Path(d).rglob("*") if f.is_file())
+            modes = {str(f.relative_to(d)): f.stat().st_mode & 0o777 for f in (home / ".ssh/id_ed25519", temp / "sops_key") if f.exists()}
+            return r, written, modes
+
+    def test_a_missing_secret_is_named_and_nothing_is_written(self):
+        for where, step in self.steps():
+            self.assertEqual(step["env"], self.ENV, where)
+            self.assertNotIn("${{", step["run"], where)
+            self.assertNotIn("if", step, where)
+            for ssh, sops, named in (("", "SOPS-VALUE", " DEPLOY_SSH_KEY"), ("SSH-VALUE", "", " SOPS_AGE_SSH_PRIVATE_KEY"),
+                                     ("", "", " DEPLOY_SSH_KEY SOPS_AGE_SSH_PRIVATE_KEY")):
+                with self.subTest(where=where, named=named):
+                    r, written, _ = self.run_step(step, DEPLOY_SSH_KEY=ssh, SOPS_KEY=sops)
+                    self.assertEqual((r.returncode, r.stdout, r.stderr), (1, f"::error::secret not set:{named}; nothing was written.\n", ""))
+                    self.assertEqual(written, [])
+
+    def test_with_both_set_the_files_are_private_and_no_value_is_printed(self):
+        for where, step in self.steps():
+            with self.subTest(where=where):
+                r, written, modes = self.run_step(step, DEPLOY_SSH_KEY="SSH-VALUE", SOPS_KEY="SOPS-VALUE")
+                self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "", ""))
+                self.assertEqual(written, ["env", "home/.ssh/id_ed25519", "temp/sops_key"])
+                self.assertEqual(modes, {"home/.ssh/id_ed25519": 0o600, "temp/sops_key": 0o600})
+
+
 class Plan(unittest.TestCase):
     """Mode plan cannot change the droplet or a repository: check mode only, no token that could, nothing committed."""
 
