@@ -142,6 +142,11 @@ class Callers(unittest.TestCase):
                         with self.subTest(workflow=f.name, job=name, step=i):
                             self.assertIs(step.get("with", {}).get("persist-credentials"), False)
 
+    def test_node_admins_summary_takes_the_action_from_the_environment(self):
+        (step,) = [x for x in workflow("platform-node-admin.yml")["jobs"]["run"]["steps"] if x.get("name") == "Summary"]
+        self.assertNotIn("${{", step["run"])
+        self.assertEqual(step["env"], {"IN_ACTION": "${{ inputs.action }}"})
+
     def test_ci_cancels_only_a_pull_requests_previous_run(self):
         self.assertEqual(workflow("ci.yml")["concurrency"], CI_CONCURRENCY)
 
