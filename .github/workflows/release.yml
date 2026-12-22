@@ -1,8 +1,8 @@
 ---
 name: release
 
-# Tags the platform: a manual run with a version checks CI Gate is green on main's head, then tags it and publishes a
-# release whose notes are the commits since the previous tag.
+# Tags the platform: a manual run from main with a version above every tag, once CI Gate is green on main's head
+# (scripts/release-guard.sh); it tags that commit and publishes a release whose notes are the commits since the last.
 on:
   workflow_dispatch:
     inputs:
@@ -22,25 +22,18 @@ concurrency:
 jobs:
   release:
     runs-on: ubuntu-24.04
+    timeout-minutes: 40  # above the guard's wait for CI Gate (25 minutes)
     steps:
-      - name: The version is well formed and new
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The commit this release may tag (scripts/release-guard.sh); a CI Gate still running is waited for
         env:
           VERSION: ${{ inputs.version }}
           GH_TOKEN: ${{ github.token }}
         run: |
-          printf '%s' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || { echo "::error::the version is X.Y.Z"; exit 1; }
-          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v$VERSION" >/dev/null 2>&1; then
-            echo "::error::v$VERSION already exists"; exit 1
-          fi
-      - name: CI Gate is green on main's head
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          sha="$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)"
+          sha="$(scripts/release-guard.sh)"
           echo "SHA=$sha" >> "$GITHUB_ENV"
-          state="$(gh api "repos/$GITHUB_REPOSITORY/commits/$sha/check-runs?per_page=100" \
-            --jq '[.check_runs[] | select(.name == "CI Gate")] | map(.conclusion) | first // "missing"')"
-          [ "$state" = success ] || { echo "::error::CI Gate is $state on $sha"; exit 1; }
       - name: Tag and publish
         env:
           VERSION: ${{ inputs.version }}

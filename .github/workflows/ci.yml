@@ -19,10 +19,13 @@ concurrency:
 jobs:
   lint:
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     env:
       PLATFORM_INSTANCE_DIR: examples/instance  # the platform's tests run on the example instance
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.13"
@@ -47,6 +50,10 @@ jobs:
         run: python3 scripts/bump-image-pin-test.py
       - name: Platform bump script and its workflow (offline, fake gh, git without a remote)
         run: python3 scripts/bump-platform-test.py
+      - name: release-guard - which commit a release may tag, and every refusal (fake gh)
+        run: python3 scripts/release-guard-test.py
+      - name: Each requirements.txt pin agrees with its row in docs/versions.md
+        run: python3 scripts/requirements-rows-test.py
       - name: Every secret key the roles read exists in the example's SOPS files
         run: python3 scripts/secrets-keys-test.py
       - name: Beszel agent role - unit sandboxing, push and pull env, no secret in either (rendered with the example's values)
@@ -97,10 +104,13 @@ jobs:
 
   policy:
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     env:
       PLATFORM_INSTANCE_DIR: examples/instance  # the platform's tests run on the example instance
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
       - name: Headscale policy parses, and its tests block passes against fake tagged nodes
         run: scripts/policy-test.sh
       - name: A node's tags (scripts/tests/fixtures/node) - its CI tag reaches its host's SSH port and nothing else
@@ -110,10 +120,13 @@ jobs:
 
   tools:
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     env:
       PLATFORM_INSTANCE_DIR: examples/instance  # the platform's tests run on the example instance
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.13"
@@ -125,10 +138,13 @@ jobs:
 
   secrets:
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     env:
       PLATFORM_INSTANCE_DIR: examples/instance  # the platform's tests run on the example instance
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/setup
       - name: init-secrets fill-missing and its workflow steps on the instance (pinned sops, throwaway ssh key)
         env:
@@ -147,10 +163,13 @@ jobs:
 
   caddy:
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     env:
       PLATFORM_INSTANCE_DIR: examples/instance  # the platform's tests run on the example instance
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.13"
@@ -180,10 +199,13 @@ jobs:
 
   sso:
     runs-on: ubuntu-24.04
+    timeout-minutes: 45
     env:
       PLATFORM_INSTANCE_DIR: examples/instance  # the platform's tests run on the example instance
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/setup  # sops: the core-start test loads the example's secrets as site.yml does
       - name: Pinned Authelia validates the rendered config and the generated client hashes
         env:
@@ -210,6 +232,7 @@ jobs:
     if: always()
     needs: [lint, policy, tools, secrets, caddy, sso]
     runs-on: ubuntu-24.04
+    timeout-minutes: 5
     steps:
       - name: Evaluate upstream results
         run: |
