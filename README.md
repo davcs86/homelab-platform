@@ -99,7 +99,7 @@ a tenant that fails to start leaves the core and the other tenants running.
 | `playbooks/bootstrap-users.yml` | admin + deploy users (as root on a fresh droplet; every tailnet deploy re-applies them) |
 | `playbooks/site.yml` | everything on the host: hardening, Docker, stack, tailscale, alerts, backups, pgBackRest repo, deploy key |
 | `playbooks/verify-tailnet.yml` | ephemeral `tag:ci` test node: join, list, extra-record DNS, removal when offline |
-| `playbooks/backup-now.yml` | run backup + restore drill now |
+| `playbooks/backup-now.yml` | run backup + restore drill now (the **backup-drill** workflow) |
 | `playbooks/node-admin.yml` | list / approve / tag / force-reauth / remove devices, mint CI key; writes a run summary |
 | `playbooks/diag-stun.yml` | read-only STUN evidence from both ends (run by verify) |
 | `playbooks/diag-boot.yml` | read-only boot and container diagnosis after a reboot (node-admin → `diagnose-boot`) |
@@ -115,7 +115,7 @@ a tenant that fails to start leaves the core and the other tenants running.
 | `instance/tenants/registry.yml` | the tenant registry and core links (shape: `schemas/tenant-registry.schema.json`) |
 | `versions.yml` | core pins (rationale in `docs/versions.md`); the home side's are in homelab-proxmox's `pins.yml` |
 | `instance/secrets/` | SOPS files only (`instance/secrets/README.md`) |
-| `.github/workflows/` | `ci`; the reusable `platform-deploy`, `platform-verify`, `platform-init-secrets`, `platform-node-admin`, `platform-bump-tenants`, `platform-check-instance`, and the home side's `home-db-host`, `home-app-host`, which hold every step. A config repository's callers hold only triggers and one call (`docs/decisions.md`). |
+| `.github/workflows/` | `ci`; the reusable `platform-deploy`, `platform-verify`, `platform-backup-drill`, `platform-init-secrets`, `platform-node-admin`, `platform-bump-tenants`, `platform-check-instance`, and the home side's `home-db-host`, `home-app-host`, which hold every step. A config repository's callers hold only triggers and calls: one each, and in `deploy` a second that runs verify after a `tailnet` deploy (`docs/decisions.md`). |
 
 ## Rebuild from scratch
 
@@ -156,7 +156,9 @@ the VPS waits for approval on the `production` environment. **deploy** also asks
 6. **Actions → deploy → `bootstrap`**. Opens 22/tcp to the runner's IP only, pins the host key in
    `instance/inventory/known_hosts`, configures everything, mints the `tag:deploy` key, then **closes 22/tcp and proves
    it from the runner** (also on failure). From here on use mode `tailnet`.
-7. **Actions → verify**. External scan + HTTPS/routing/rate-limit checks, then the tailnet test node and a backup drill.
+7. **Actions → verify**. External scan + HTTPS/routing/rate-limit checks, then the tailnet test node. It leaves nothing
+   behind, and a `tailnet` deploy runs it as its second job. **Actions → backup-drill** runs the backup job now: archive,
+   push, restore drill.
    Every target comes from the instance (`scripts/verify-external.py`); an offline app fails Gatus, not verify.
 8. **Home side**: see [`docs/runbooks/home-side.md`](docs/runbooks/home-side.md).
 

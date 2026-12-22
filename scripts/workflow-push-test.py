@@ -125,6 +125,10 @@ class Wiring(unittest.TestCase):
         self.assertEqual(step_by_id("deploy", "stage")["if"], "always()")
         self.assertIn("always()", push_step("deploy")["if"])
 
+    def test_node_admin_still_commits_what_a_minting_action_wrote_after_a_failed_step(self):
+        self.assertEqual(step_by_id("node-admin", "stage")["if"], f"always() && ({COMMITS})")
+        self.assertEqual(push_step("node-admin")["if"], "always() && steps.stage.outputs.changed == 'true'")
+
     def test_the_platforms_tree_is_checked_last_and_names_paths_only(self):
         for name in PUSHERS:
             last = steps(name)[-1]
@@ -428,6 +432,9 @@ class Callers(unittest.TestCase):
         self.assertEqual(self.problems(same), [])
         local = {"node-admin.yml": {"jobs": {"x": {"uses": "./.github/workflows/platform-node-admin.yml"}}}}
         self.assertEqual(self.problems(local), [])
+        verified = {"deploy.yml": {"jobs": {"deploy": {"uses": NODE_ADMIN_CALL.replace("node-admin", "deploy")},
+                                             "verify": {"needs": "deploy", "uses": NODE_ADMIN_CALL.replace("node-admin", "verify")}}}}
+        self.assertEqual(self.problems(verified), [])  # verify commits nothing: deploy's caller may call it in a second job
 
     def test_add_guest_rejects_other_jobs(self):
         for job in ({"runs-on": "ubuntu-24.04", "steps": [{"run": "true"}]},

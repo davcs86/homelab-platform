@@ -33,7 +33,9 @@ Each stages its files in the instance's repository (`git -C "$PLATFORM_INSTANCE_
 with the named token in the URL, through `scripts/push-rebase.sh`: fetch, rebase onto what is there now, push, up to 4 tries. The
 pushers commit disjoint files, so a commit another run pushed meanwhile never makes a push fail; a conflict stops without pushing.
 `deploy` and `init-secrets` push to the branch they run on; `node-admin` checks out the newest `main` and pushes to it. The default
-`GITHUB_TOKEN` is read-only and the checkout does not keep it. A run with nothing to commit never pushes. If a token is named and the
+`GITHUB_TOKEN` is read-only and the checkout does not keep it. A run with nothing to commit never pushes. `deploy` and, for
+`mint-ci-key`, `mint-key` and `pin-host-key`, `node-admin` stage and push even when an earlier step failed; `node-admin` stages only the paths its play listed, and the play
+writes that list as one of its last tasks, so a play that fails before it commits nothing. If a token is named and the
 secret is empty, the run fails in its first step after the checkouts, before anything changes on the droplet or in a repository
 (`node-admin`: only for `mint-ci-key`, `mint-key` and `pin-host-key`), with a message pointing here; the push step repeats the check. `scripts/workflow-push-test.py` checks all of this in CI, including
 that `PUSH_TOKEN` is named only by `platform-deploy`, `platform-init-secrets` and `platform-node-admin`, and the callers pass it only with the `production` environment.
