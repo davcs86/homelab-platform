@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Checks scripts/release-guard.sh against a fake gh: which commit a release may tag, and every refusal. The fake applies
-each call's --jq with the real jq, so the script's expressions are exercised too."""
+"""Checks scripts/release-guard.sh against a fake gh: which commit and version a release may tag, and every refusal. The
+fake applies each call's --jq with the real jq, so the script's expressions are exercised too. Then release.yml's wiring."""
 import json
 import shutil
 import subprocess
@@ -8,6 +8,8 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+
+import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -47,6 +49,10 @@ GREEN = [run_("CI Gate", "completed", "success", "2026-01-01T00:00:00Z")]
 RUNNING = [run_("CI Gate", "in_progress", None, "2026-01-01T00:00:00Z")]
 
 
+def ok(version):
+    return 0, f"sha={SHA}\nversion={version}"
+
+
 class Guard(unittest.TestCase):
     def guard(self, version="0.6.0", ref="refs/heads/main", tags="v0.4.1 v0.5.0 go/v9.9.9 v0.10", gates=(GREEN,), wait="60", **extra):
         d = Path(tempfile.mkdtemp())
@@ -65,11 +71,36 @@ class Guard(unittest.TestCase):
     def calls(self):
         return [json.loads(line)[1] for line in self.log.read_text().splitlines()]
 
-    def test_a_new_higher_version_on_a_green_head_prints_the_commit(self):
-        self.assertEqual(self.guard(), (0, SHA))
+    def test_a_new_higher_version_on_a_green_head_prints_the_commit_and_the_version(self):
+        self.assertEqual(self.guard(), ok("0.6.0"))
 
     def test_the_first_release_of_a_repository_passes(self):
-        self.assertEqual(self.guard(version="0.1.0", tags=""), (0, SHA))
+        self.assertEqual(self.guard(version="0.1.0", tags=""), ok("0.1.0"))
+
+    def test_without_a_version_the_newest_tag_is_raised_by_the_bump(self):
+        for bump, tags, want in (("patch", "v0.4.1 v0.5.0 go/v9.9.9 v0.10", "0.5.1"), ("minor", "v0.4.1 v0.5.3", "0.6.0"),
+                                 ("patch", "v0.9.9 v0.10.9 v0.2.0", "0.10.10"), ("minor", "v1.9.4 v0.30.0", "1.10.0"),
+                                 ("patch", "v0.08.09", "0.8.10")):
+            with self.subTest(bump=bump, tags=tags):
+                self.assertEqual(self.guard(version="", tags=tags, BUMP=bump), ok(want))
+
+    def test_a_typed_version_overrides_the_bump(self):
+        self.assertEqual(self.guard(version="0.9.0", BUMP="patch"), ok("0.9.0"))
+        code, out = self.guard(version="0.4.9", BUMP="minor")
+        self.assertEqual(code, 1)
+        self.assertIn("v0.4.9 is not above the newest tag, v0.5.0", out)
+
+    def test_a_bump_that_is_not_patch_or_minor_is_refused_and_nothing_is_asked_first(self):
+        for bump in ("major", "", "patch; id", "Patch", "patch\n"):
+            with self.subTest(bump=bump):
+                code, out = self.guard(version="", BUMP=bump)
+                self.assertEqual((code, self.calls()), (1, []))
+                self.assertIn("without one, bump is patch or minor", out)
+
+    def test_a_bump_with_no_tag_to_raise_is_refused(self):
+        code, out = self.guard(version="", tags="go/v9.9.9 v0.10", BUMP="patch")
+        self.assertEqual(code, 1)
+        self.assertIn("no vX.Y.Z tag to raise", out)
 
     def test_only_main_releases_and_nothing_is_asked_first(self):
         code, out = self.guard(ref="refs/heads/fix/x")
@@ -92,7 +123,7 @@ class Guard(unittest.TestCase):
                 self.assertIn(said, out)
 
     def test_versions_compare_as_numbers(self):
-        self.assertEqual(self.guard(version="0.10.0", tags="v0.9.0 v0.2.0"), (0, SHA))
+        self.assertEqual(self.guard(version="0.10.0", tags="v0.9.0 v0.2.0"), ok("0.10.0"))
         self.assertEqual(self.guard(version="0.9.1", tags="v0.10.0")[0], 1)
 
     def test_tags_that_cannot_be_listed_refuse_rather_than_pass(self):
@@ -115,14 +146,15 @@ class Guard(unittest.TestCase):
     def test_the_newest_gate_run_decides(self):
         old_red = run_("CI Gate", "completed", "failure", "2026-01-01T00:00:00Z")
         new_green = run_("CI Gate", "completed", "success", "2026-01-01T02:00:00Z")
-        self.assertEqual(self.guard(gates=([new_green, old_red],)), (0, SHA))
+        self.assertEqual(self.guard(gates=([new_green, old_red],)), ok("0.6.0"))
         old_green = run_("CI Gate", "completed", "success", "2026-01-01T00:00:00Z")
         new_red = run_("CI Gate", "completed", "failure", "2026-01-01T02:00:00Z")
         self.assertEqual(self.guard(gates=([old_green, new_red],))[0], 1)
 
     def test_a_running_gate_is_waited_for_then_decides(self):
-        self.assertEqual(self.guard(gates=(RUNNING, RUNNING, GREEN)), (0, SHA))
+        self.assertEqual(self.guard(gates=(RUNNING, RUNNING, GREEN)), ok("0.6.0"))
         self.assertEqual(len([c for c in self.calls() if "/check-runs?" in c]), 3)
+        self.assertEqual(self.guard(version="", BUMP="minor", gates=(RUNNING, GREEN)), ok("0.6.0"))
         red = [run_("CI Gate", "completed", "failure", "2026-01-01T00:00:00Z")]
         self.assertEqual(self.guard(gates=(RUNNING, red))[0], 1)
 
@@ -134,6 +166,26 @@ class Guard(unittest.TestCase):
     def test_another_check_named_differently_is_not_the_gate(self):
         code, _ = self.guard(gates=([run_("lint", "completed", "success", "2026-01-01T00:00:00Z")],), wait="0")
         self.assertEqual(code, 1)
+
+
+class Workflow(unittest.TestCase):
+    def setUp(self):
+        self.doc = yaml.safe_load((ROOT / ".github/workflows/release.yml").read_text())
+        self.steps = self.doc["jobs"]["release"]["steps"]
+
+    def test_the_version_is_optional_and_the_bump_is_patch_or_minor(self):
+        inputs = self.doc[True]["workflow_dispatch"]["inputs"]  # PyYAML reads the key `on` as True
+        self.assertEqual((inputs["version"].get("required", False), inputs["version"]["default"]), (False, ""))
+        self.assertEqual((inputs["bump"]["type"], inputs["bump"]["options"]), ("choice", ["patch", "minor"]))
+
+    def test_inputs_reach_the_guard_through_env_and_its_outputs_name_what_is_tagged(self):
+        guard, publish = self.steps[1], self.steps[2]
+        self.assertEqual((guard["id"], guard["run"]), ("guard", 'scripts/release-guard.sh >> "$GITHUB_OUTPUT"'))
+        self.assertEqual((guard["env"]["VERSION"], guard["env"]["BUMP"]), ("${{ inputs.version }}", "${{ inputs.bump }}"))
+        self.assertEqual((publish["env"]["VERSION"], publish["env"]["SHA"]),
+                         ("${{ steps.guard.outputs.version }}", "${{ steps.guard.outputs.sha }}"))
+        for step in self.steps:
+            self.assertNotIn("${{", step.get("run", ""))
 
 
 if __name__ == "__main__":
