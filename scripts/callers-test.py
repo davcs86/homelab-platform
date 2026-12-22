@@ -24,7 +24,7 @@ tenant_test_vars.require_example()
 
 ACTIONS = ROOT / ".github/actions"
 WF = ROOT / ".github/workflows"
-OWN = {"ci.yml", "release.yml"}  # the platform's own workflows: neither a caller nor called
+OWN = {"ci.yml", "release.yml"}  # the platform's own workflows: not an instance's callers, and never called
 CI_CONCURRENCY = {"group": "${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}",
                   "cancel-in-progress": "${{ github.event_name == 'pull_request' }}"}
 CALLED = sorted(p.name for p in WF.glob("platform-*.yml"))
@@ -222,9 +222,17 @@ class Callers(unittest.TestCase):
     def test_ci_cancels_only_a_pull_requests_previous_run(self):
         self.assertEqual(workflow("ci.yml")["concurrency"], CI_CONCURRENCY)
 
-    def test_ci_calls_none_of_the_platforms_workflows(self):
+    def test_ci_calls_exactly_the_check_instance_workflow_on_the_example(self):
+        """A local call, so it is the workflow of the commit under test; the inputs are the ones the example can pass."""
+        calls = {f"{f}:{name}": job for f in sorted(OWN) for name, job in workflow(f)["jobs"].items() if "uses" in job}
+        self.assertEqual(list(calls), ["ci.yml:check-instance"])
+        (job,) = calls.values()
+        self.assertEqual(job["uses"], "./.github/workflows/platform-check-instance.yml")
+        self.assertEqual(job["with"], {"instance_path": "examples/instance", "start_images": False, "require_rules": False})
+        self.assertEqual(set(job["with"]) - set(workflow("platform-check-instance.yml")[True]["workflow_call"]["inputs"]), set())
+        self.assertFalse({"secrets", "permissions"} & set(job))
         r = run_callers(WF)
-        self.assertEqual((r.returncode, r.stdout), (3, "no caller workflows in this instance\n"), r.stderr)
+        self.assertEqual((r.returncode, r.stdout), (0, "1 caller(s) at this repository@${{ github.sha }}\n"), r.stderr)
 
     def test_reusable_workflows_run_at_the_commit_their_caller_pins(self):
         self.assertEqual(CALLED, [f"platform-{n}.yml" for n in ("bump-platform", "bump-tenants", "check-instance", "deploy", "init-secrets", "node-admin", "verify")])

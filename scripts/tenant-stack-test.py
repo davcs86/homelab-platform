@@ -1205,7 +1205,7 @@ CI_CADDY_DOCKERFILE = ROOT / "roles/stack/files/caddy/Dockerfile"  # the context
 def ci_caddy_build():
     """The run script of ci.yml's one step that builds Caddy."""
     jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())["jobs"]
-    (script,) = [s["run"] for j in jobs.values() for s in j["steps"] if "docker build" in s.get("run", "")]
+    (script,) = [s["run"] for j in jobs.values() for s in j.get("steps", []) if "docker build" in s.get("run", "")]
     return script
 
 

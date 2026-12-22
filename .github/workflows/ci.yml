@@ -384,12 +384,22 @@ jobs:
       - name: Plan report - diffs without values, tasks that would run, the allow-list
         run: python3 scripts/plan-report-test.py
 
+  # The workflow an instance calls, run from this commit on the example: its images are fake and it has no home peers.
+  check-instance:
+    needs: verdict
+    if: needs.verdict.outputs.run == 'true'
+    uses: ./.github/workflows/platform-check-instance.yml
+    with:
+      instance_path: examples/instance
+      start_images: false
+      require_rules: false
+
   # The only check the `main` ruleset should require. A skipped job passes only when verdict said not to run; only a
   # run that ran every job records its tree (scripts/ci-verdict.sh).
   ci-gate:
     name: CI Gate
     if: always()
-    needs: [verdict, lint, unit, policy, tools, secrets, caddy-image, caddy, sso-stack, beszel-oidc, tenant-stack, check-mode]
+    needs: [verdict, lint, unit, policy, tools, secrets, caddy-image, caddy, sso-stack, beszel-oidc, tenant-stack, check-mode, check-instance]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -410,6 +420,7 @@ jobs:
           echo "beszel-oidc:  ${{ needs.beszel-oidc.result }}"
           echo "tenant-stack: ${{ needs.tenant-stack.result }}"
           echo "check-mode:   ${{ needs.check-mode.result }}"
+          echo "check-instance: ${{ needs.check-instance.result }}"
       - name: Every job passed, or verdict said not to run and none failed
         env:
           RUN: ${{ needs.verdict.outputs.run }}

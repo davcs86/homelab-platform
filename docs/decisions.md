@@ -213,6 +213,14 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
     `environment` input means no environment. A4, the runner's system `python3` has PyYAML, which the `confirm` job uses
     before any setup step. A5, `job.workflow_sha` holds the commit of the called workflow file in a reusable workflow; GitHub's contexts page
     names it for this use, and an empty value fails the checkout, so a wrong value cannot run silently.
+  - **CI calls `platform-check-instance` itself** (`ci.yml`'s `check-instance` job), by a local `uses:`, on
+    `examples/instance` with the inputs the config template passes (`start_images: false`, `require_rules: false`: fake
+    image digests, no home peers). The other called workflows deploy, commit or read secrets and are not run here. A
+    break in that workflow, in the two checkouts or in the `setup` action as a called job loads it then fails a pull
+    request here, not an instance after a release. For a local call A5 means the commit under test: the job's second
+    checkout (`path: platform`) fails if `job.workflow_sha` is empty, and its log names the commit, which must be the
+    first checkout's. The workflow builds Caddy itself, a second build beside the `caddy-image` job's (about 75 s of
+    a job of about 3 min, beside the longer jobs): an instance's caller has no such job to load an image from.
 - **The remote backup and the pgBackRest repository are switches** (stage 3, task 4, part a). `backup_remote_enabled`
   false keeps `edge-backup` local: it takes, encrypts, keeps and drills the archive, pushes nothing, and leaves out the
   backup host's SSH key, its pinned host key and its name in `/etc/hosts`; `backup_age_recipients` is still required and the

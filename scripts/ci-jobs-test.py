@@ -26,7 +26,7 @@ RAN = "needs.verdict.outputs.run == 'true'"
 
 
 def runs(job):
-    return "\n".join(s.get("run", "") for s in JOBS[job]["steps"])
+    return "\n".join(s.get("run", "") for s in JOBS[job].get("steps", []))
 
 
 class Suites(unittest.TestCase):
