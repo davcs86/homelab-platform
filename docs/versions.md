@@ -119,5 +119,6 @@ The instance's `bump-platform` workflow (calling `platform-bump-platform`, runni
 them in one pull request on branch `bump/platform`: weekly to the highest release, or on dispatch to
 the tag named (the platform's `release` workflow dispatches it for each release: `docs/decisions.md`). The owner's own
 releases wait out no cooldown. It never pins an older release than the callers' and does not propose a release whose PR was closed
-unmerged; a run with no release to pin ends green and proposes nothing. Its token can push workflow files: `docs/runbooks/github-push-token.md` § The platform bump token. The config
+unmerged; a run with no release to pin ends green and proposes nothing. The PR's body carries the notes of every release
+above the callers' tag up to the one pinned, operator actions first in each. Its token can push workflow files: `docs/runbooks/github-push-token.md` § The platform bump token. The config
 repositories' Dependabot ignores the platform, whose `platform_ref` inputs it would leave behind.

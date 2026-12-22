@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
-# release-guard.sh: prints sha= (the commit release.yml may tag) and version= (the release, no v), or refuses. The commit
-# is main's head; it passes only run from main, with a version above every vX.Y.Z tag, and with the newest CI Gate run
-# on it green. The version is VERSION or, when that is empty, the newest tag raised by BUMP (patch or minor).
-# A CI Gate still running is waited for (RELEASE_GUARD_WAIT_SECONDS, default 1500), not refused.
+# release-guard.sh: prints sha= (main's head, which release.yml may tag) and version= (no v), or refuses. It passes only run
+# from main, with the newest CI Gate run on that commit green (one still running is waited for: RELEASE_GUARD_WAIT_SECONDS,
+# default 1500) and a version above every vX.Y.Z tag: VERSION or, when empty, the newest tag raised by BUMP (patch or minor).
 # Reads only; needs gh authenticated (GH_TOKEN; contents and checks: read) and GITHUB_REPOSITORY, GITHUB_REF.
 set -euo pipefail
 

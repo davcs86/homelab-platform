@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Checks scripts/release-guard.sh against a fake gh: which commit and version a release may tag, and every refusal. The
 fake applies each call's --jq with the real jq, so the script's expressions are exercised too. Then
-scripts/release-dispatch.sh (what it asks of the instance, and when it asks nothing) and release.yml's wiring."""
+scripts/release-notes.sh (operator actions above the generated notes), scripts/release-dispatch.sh (what it asks of the
+instance, and when it asks nothing) and release.yml's wiring."""
 import json
 import shutil
 import subprocess
@@ -169,6 +170,89 @@ class Guard(unittest.TestCase):
         self.assertEqual(code, 1)
 
 
+FAKE_NOTES_GH = r"""#!/usr/bin/env python3
+import json, os, subprocess, sys
+a = sys.argv[1:]
+with open(os.environ["FAKE_LOG"], "a") as f:
+    f.write(json.dumps(a) + "\n")
+if os.environ.get("FAKE_FAIL") and os.environ["FAKE_FAIL"] in " ".join(a):
+    sys.stderr.write("gh: HTTP 502\n"); sys.exit(1)
+if a[:4] == ["api", "-X", "POST", "repos/o/platform/releases/generate-notes"]:
+    sys.exit(subprocess.run(["jq", "-r", a[a.index("--jq") + 1]], input=json.dumps({"name": "n", "body": os.environ["FAKE_NOTES"]}), text=True).returncode)
+elif a[0] == "api" and a[1].startswith("repos/o/platform/pulls/") and len(a) == 2:
+    print(json.dumps(json.loads(os.environ["FAKE_PRS"])[a[1].rsplit("/", 1)[1]]))
+else:
+    sys.exit(f"fake gh: unexpected call {a}")
+"""
+URL = "https://github.com/o/platform/pull"
+GENERATED = (f"## What's Changed\n* One by @a in {URL}/7\n* Two by @b in {URL}/12\n* Other repo by @c in https://github.com/o/other/pull/3\n\n"
+             f"## New Contributors\n* @b made their first contribution in {URL}/12\n\n**Full Changelog**: https://github.com/o/platform/compare/v0.5.0...v0.6.0")
+
+
+class Notes(unittest.TestCase):
+    def notes(self, prs, generated=GENERATED, version="0.6.0", sha=SHA, **extra):
+        d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        (d / "gh").write_text(FAKE_NOTES_GH)
+        (d / "gh").chmod(0o755)
+        self.log = d / "log"
+        self.log.write_text("")
+        env = child_env({"PATH": f"{d}:{caller_path()}", "GH_TOKEN": "t", "GITHUB_REPOSITORY": "o/platform", "VERSION": version, "SHA": sha,
+                         "FAKE_LOG": str(self.log), "FAKE_NOTES": generated, "FAKE_PRS": json.dumps(prs), **extra})
+        r = subprocess.run(["bash", str(ROOT / "scripts/release-notes.sh")], env=env, capture_output=True, text=True, check=False)
+        return r.returncode, (r.stdout if r.returncode == 0 else r.stderr)
+
+    def calls(self):
+        return [json.loads(line) for line in self.log.read_text().splitlines()]
+
+    def test_one_flagged_pull_request_puts_its_section_above_the_generated_notes(self):
+        flagged = "Why.\r\n\r\n## Operator actions\r\n\r\nRun `init-secrets` with `fill_missing` before the deploy.\r\n\r\n## Testing\r\n\r\nran it\r\n"
+        code, out = self.notes({"7": {"title": "One", "body": flagged}, "12": {"title": "Two", "body": "No section here."}})
+        self.assertEqual(code, 0, out)
+        self.assertEqual(out, "## Operator actions\n\n### One (#7)\n\nRun `init-secrets` with `fill_missing` before the deploy.\n\n" + GENERATED + "\n")
+        self.assertEqual(self.calls(), [
+            ["api", "-X", "POST", "repos/o/platform/releases/generate-notes", "-f", "tag_name=v0.6.0", "-f", f"target_commitish={SHA}", "--jq", ".body"],
+            ["api", "repos/o/platform/pulls/7"], ["api", "repos/o/platform/pulls/12"]])
+
+    def test_every_flagged_pull_request_is_listed_in_number_order(self):
+        code, out = self.notes({"7": {"title": "One", "body": "## Operator actions\nfirst"}, "12": {"title": "Two", "body": "x\n## Operator actions \n\nsecond\n"}})
+        self.assertEqual(code, 0, out)
+        self.assertTrue(out.startswith("## Operator actions\n\n### One (#7)\n\nfirst\n\n### Two (#12)\n\nsecond\n\n## What's Changed\n"), out)
+
+    def test_the_section_ends_at_the_next_heading_of_its_level_but_not_inside_a_fence(self):
+        body = "## Operator actions\n\n### On the edge\n\n```sh\n# a comment, not a heading\n## neither\nrun this\n```\n\nlast line\n# Next\nnot this\n"
+        code, out = self.notes({"7": {"title": "One", "body": body}, "12": {"title": "Two", "body": None}})
+        self.assertEqual(code, 0, out)
+        self.assertTrue(out.startswith("## Operator actions\n\n### One (#7)\n\n### On the edge\n\n```sh\n# a comment, not a heading\n## neither\nrun this\n```\n\n"
+                                       "last line\n\n## What's Changed\n"), out)
+        self.assertNotIn("not this", out)
+
+    def test_no_section_an_empty_one_or_none_leaves_the_generated_notes_alone(self):
+        for body in ("Just text.", "## Operator actions\n\n## Testing\nx", "## Operator actions\n\nNone.\n", "## Operator actions\nn/a",
+                     "### Operator actions\ndeeper heading\n", "```\n## Operator actions\nin a fence\n```\n", None):
+            with self.subTest(body=body):
+                code, out = self.notes({"7": {"title": "One", "body": body}, "12": {"title": "Two", "body": ""}})
+                self.assertEqual((code, out), (0, GENERATED + "\n"))
+
+    def test_a_section_that_mentions_none_among_other_lines_is_kept(self):
+        code, out = self.notes({"7": {"title": "One", "body": "## Operator actions\n\nNone\nfor the edge; the home side: rerun db-host\n"}, "12": {"title": "Two", "body": ""}})
+        self.assertIn("### One (#7)\n\nNone\nfor the edge; the home side: rerun db-host\n\n", out)
+
+    def test_notes_that_link_no_pull_request_pass_through(self):
+        generated = "**Full Changelog**: https://github.com/o/platform/commits/v0.1.0"
+        self.assertEqual(self.notes({}, generated=generated), (0, generated + "\n"))
+        self.assertEqual(len(self.calls()), 1)
+
+    def test_a_failed_read_or_a_bad_input_prints_no_notes(self):
+        prs = {"7": {"title": "One", "body": ""}, "12": {"title": "Two", "body": ""}}
+        for kwargs, said in (({"FAKE_FAIL": "generate-notes"}, "could not generate the notes of v0.6.0"), ({"FAKE_FAIL": "pulls/12"}, "could not read pull request #12"),
+                             ({"version": "v0.6.0"}, "the version is X.Y.Z"), ({"sha": "main"}, "the commit is not a full SHA")):
+            with self.subTest(said=said):
+                code, out = self.notes(prs, **kwargs)
+                self.assertEqual(code, 1)
+                self.assertIn(said, out)
+
+
 INSTANCE, TOKEN = "someone/their-instance", "github_pat_SECRET_VALUE"
 FAKE_DISPATCH_GH = r"""#!/usr/bin/env python3
 import json, os, sys
@@ -246,6 +330,13 @@ class Workflow(unittest.TestCase):
         for job in self.doc["jobs"].values():
             for step in job["steps"]:
                 self.assertNotIn("${{", step.get("run", ""))
+
+    def test_the_release_is_published_with_the_notes_the_script_wrote(self):
+        self.assertEqual(self.doc["permissions"], {"contents": "write", "checks": "read", "pull-requests": "read"})
+        publish = self.steps[2]["run"]
+        self.assertIn('scripts/release-notes.sh > "$RUNNER_TEMP/notes.md"\n', publish)
+        self.assertIn('-F body=@"$RUNNER_TEMP/notes.md"', publish)
+        self.assertNotIn("generate_release_notes", publish)
 
     def test_only_the_pin_job_in_the_release_environment_reads_the_instance_secrets(self):
         self.assertEqual(list(self.doc["jobs"]), ["release", "pin"])

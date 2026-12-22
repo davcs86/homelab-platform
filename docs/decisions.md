@@ -318,6 +318,12 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
   `release` environment (only `main` may use it): this repository is public, so are its logs, and a secret is masked in
   them where a variable is not. The token is fine-grained, for that one repository, Actions read and write. With
   neither secret the job says so and passes; a dispatch that fails leaves the release published and the run red.
+- **Release notes open with what an operator must do** (2026-12-22). `scripts/release-notes.sh` takes GitHub's generated notes and
+  puts above them the `## Operator actions` section of each pull request they link (up to the next `#` or `##` heading; empty
+  or `None` is left out). A section, not a label: the text has to be written somewhere, a label would only mark the pull request,
+  and labels are repository state a fork or the template would not have. A commit pushed without a pull request is not in the
+  generated notes, so it can carry none. `bump-platform.sh` puts the notes of every release above the callers' tag comment, up
+  to the one it pins, in the bump PR's body (`bump_platform.py notes`), newest first; past 50,000 characters the older ones are links.
 - **The cutover froze this repository by removal and left the strip to stage 6** (stage 4, task 7). #241 removed the
   platform callers instead of disabling the workflows, so nothing here can deploy the edge; its `workflow_call`
   workflows stay as the platform's source. Step 8 (strip) waits for stage 6 (owner, 2026-12-08). The record is the private repo's `docs/cutover-2026.md`.

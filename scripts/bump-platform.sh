@@ -35,10 +35,12 @@ out="$(python3 scripts/bump_platform.py rewrite --workflows "$workflows" --repos
   --commit "$commit" --tag "$tag")" || refuse "the callers could not be moved to ${tag}"
 changed="$(sed -n 's/^changed=//p' <<<"$out")"
 previous="$(sed -n 's/^previous=//p' <<<"$out")"
+previous_tag="$(sed -n 's/^previous_tag=//p' <<<"$out")"
 if [ "$changed" != true ]; then
   echo "The callers already pin ${PLATFORM_REPOSITORY} ${tag} or a newer release." | tee -a "$GITHUB_STEP_SUMMARY"
   exit 0
 fi
+notes="$(python3 scripts/bump_platform.py notes --tag "$tag" --after "$previous_tag" <<<"$releases")" || refuse "could not collect the release notes"
 
 branch="bump/platform"
 title="Bump the platform to ${tag}"
@@ -72,6 +74,10 @@ git -C "$repo_root" push --force "https://x-access-token:${GH_TOKEN}@github.com/
   echo "Every caller moves together, the home callers' \`platform_ref\` included. Merging deploys nothing: run \`deploy\` with"
   echo "\`mode: plan\` afterwards, then \`deploy\` (tailnet)."
   echo "This branch is rebuilt by the bump-platform workflow; commits added to it by hand are lost."
+  echo
+  echo "The notes of every release this moves past or to, newest first; do each one's operator actions:"
+  echo
+  printf '%s\n' "$notes"
 } >"$RUNNER_TEMP/bump-body.md"
 if [ -n "$open_number" ]; then
   gh api -X PATCH "repos/${GITHUB_REPOSITORY}/pulls/${open_number}" -f title="$title" -F body=@"$RUNNER_TEMP/bump-body.md" >/dev/null
