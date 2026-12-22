@@ -42,6 +42,25 @@ jobs:
         run: shellcheck scripts/*.sh
       - name: actionlint on the workflows (pinned in versions.yml, checksum-verified)
         run: scripts/lint-workflows.sh
+
+  unit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      PLATFORM_INSTANCE_DIR: examples/instance  # the platform's tests run on the example instance
+      PYTHONDONTWRITEBYTECODE: "1"  # each suite's own process; a child under scripts/child_env.py's allow-list does not get it
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.13"
+      - run: pip install -r requirements.txt
+      - uses: ./.github/actions/instance
+      - run: scripts/install-collections.sh
+      - name: ci.yml's jobs - every test script named or excepted, linters and suites apart, the gate waits for every job
+        run: python3 scripts/ci-jobs-test.py
       - name: One instance directory, resolved alike by Python, shell and Ansible; no other file spells a path into it
         run: python3 scripts/instance-paths-test.py
       - name: Workflows that commit state (the token the caller names, checked first, pushed in the instance's repository)
@@ -90,7 +109,7 @@ jobs:
         run: |
           command -v sqlite3 >/dev/null || sudo apt-get install -y --no-install-recommends sqlite3
           sudo -n env "PATH=$PATH" EDGE_BACKUP_TEST_REQUIRE_ROOT="$EDGE_BACKUP_TEST_REQUIRE_ROOT" PLATFORM_INSTANCE_DIR="$PLATFORM_INSTANCE_DIR" \
-            python3 scripts/edge-backup-test.py
+            PYTHONDONTWRITEBYTECODE=1 python3 scripts/edge-backup-test.py
       - name: No plaintext secrets in the instance's secrets; no age identity but the example's test key, used nowhere else
         run: |
           . scripts/instance.sh
@@ -231,13 +250,14 @@ jobs:
   ci-gate:
     name: CI Gate
     if: always()
-    needs: [lint, policy, tools, secrets, caddy, sso]
+    needs: [lint, unit, policy, tools, secrets, caddy, sso]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - name: Evaluate upstream results
         run: |
           echo "lint:    ${{ needs.lint.result }}"
+          echo "unit:    ${{ needs.unit.result }}"
           echo "policy:  ${{ needs.policy.result }}"
           echo "tools:   ${{ needs.tools.result }}"
           echo "secrets: ${{ needs.secrets.result }}"
