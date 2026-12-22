@@ -827,3 +827,8 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
   refuses a wildcard `:443` bind, so a host-network Caddy never starts. Every test that starts one
   (`caddy-routing-test`, `tenant-stack-test`'s Core) passes `caddy_test_bind=127.0.0.1`, which renders `default_bind`;
   production never sets it and still listens on every address.
+- **The cache actions' glob refuses a path with `..` in it.** `actions/cache` and `setup-python`'s `cache-dependency-path`
+  fail on `Relative pathing '.' and '..' is not allowed`, and a relative path is read from the workspace, where the
+  platform is at the root in its own CI and in `platform/` for a caller. The `setup` action therefore resolves its
+  repository's root in a first shell step (`cd "$GITHUB_ACTION_PATH/../../.."`, then `$PWD`) and hands that to both;
+  the collections' key is `requirements.yml`'s hash from the same step. A warm cache skips Galaxy entirely.

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Checks the workflows as callers and called: thin callers that pin one platform commit, called workflows that check out
 the caller's tree and the platform's, the confirmation that precedes any secret, and where the composite actions look."""
+import hashlib
 import re
 import shutil
 import subprocess
@@ -59,6 +60,8 @@ def run_callers(directory):
 
 
 INSTANCE_STEP = "Instance directory for the later steps (scripts/instance.sh)"
+PLATFORM_STEP = "This repository's root and the hash of its collection pins"
+SETUP_PYTHON = "actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0"
 
 
 def action(name):
@@ -87,8 +90,45 @@ class Actions(unittest.TestCase):
         self.assertEqual(action_step("setup", INSTANCE_STEP), action_step("instance", INSTANCE_STEP))
         steps = [s.get("name", s.get("run", s.get("uses"))) for s in action("setup")["runs"]["steps"]]
         install = next(s for s in steps if "pip install" in s)
-        self.assertEqual(install, 'cd "$GITHUB_ACTION_PATH/../../.." && pip install -r requirements.txt && scripts/install-collections.sh')
+        self.assertEqual(install, 'cd "$GITHUB_ACTION_PATH/../../.." && pip install -r requirements.txt')
         self.assertLess(steps.index(install), steps.index(INSTANCE_STEP))
+
+    def test_the_setup_action_caches_pip_and_the_collections_by_its_own_repositorys_files(self):
+        """Keys come from this repository's requirements, never the workspace's: a caller's own requirements files change nothing."""
+        steps = action("setup")["runs"]["steps"]
+        root, python, pip, cache, galaxy = steps[:5]
+        self.assertEqual((root["name"], root["id"]), (PLATFORM_STEP, "platform"))
+        self.assertEqual(python["uses"], SETUP_PYTHON)
+        self.assertEqual(python["with"], {"python-version": "3.13", "cache": "pip",
+                                          "cache-dependency-path": "${{ steps.platform.outputs.root }}/requirements.txt"})
+        self.assertEqual(pip["run"], 'cd "$GITHUB_ACTION_PATH/../../.." && pip install -r requirements.txt')
+        self.assertRegex(cache["uses"], r"^actions/cache@[0-9a-f]{40}$")
+        self.assertEqual((cache["id"], cache["with"]), ("collections", {"path": "${{ steps.platform.outputs.root }}/collections",
+                                                                        "key": "collections-${{ steps.platform.outputs.collections }}"}))
+        self.assertEqual((galaxy["if"], galaxy["run"]), ("steps.collections.outputs.cache-hit != 'true'",
+                                                         'cd "$GITHUB_ACTION_PATH/../../.." && scripts/install-collections.sh'))
+        self.assertEqual([s for s in steps if "install-collections" in s.get("run", "")], [galaxy])
+        self.assertIn(" -p collections ", (ROOT / "scripts/install-collections.sh").read_text())  # the directory cached
+
+    def test_the_cache_paths_and_key_resolve_from_a_platform_inside_the_callers_checkout(self):
+        """The root is a path without `..` (the cache actions' glob refuses one); the key is the hash of the platform's own requirements.yml."""
+        script = action_step("setup", PLATFORM_STEP)["run"]
+        with tempfile.TemporaryDirectory() as d:
+            ws = Path(d).resolve() / "ws"
+            for root, text in ((ws, "caller's\n"), (ws / "platform", "platform's\n")):
+                (root / ".github/actions/setup").mkdir(parents=True)
+                (root / "requirements.yml").write_text(text)
+            for where in (ws / "platform", ws):
+                with self.subTest(where=where.name):
+                    out = Path(d, "out")
+                    out.write_text("")
+                    # as the runner spells a local action's path: the workspace, then the `uses` value
+                    env = child_env({"GITHUB_ACTION_PATH": f"{ws}/./{where.relative_to(ws) / '.github/actions/setup'}", "GITHUB_OUTPUT": str(out)})
+                    r = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", script], cwd=ws, env=env,
+                                       capture_output=True, text=True, check=False)
+                    self.assertEqual(r.returncode, 0, r.stderr)
+                    digest = hashlib.sha256((where / "requirements.yml").read_bytes()).hexdigest()
+                    self.assertEqual(out.read_text(), f"root={where}\ncollections={digest}\n")
 
     def test_pins_are_read_from_the_actions_own_repository(self):
         for step in ("sops (pinned, checksum-verified)", "tailscale (pinned, checksum-verified)"):
