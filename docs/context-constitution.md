@@ -82,7 +82,7 @@ this file adds the patterns *between* them.
 | Firewall exactly 80/443/3478 | `.github/workflows/platform-verify.yml` ("Declared firewall = exactly 80/tcp, 443/tcp, 3478/udp") |
 | `tailnet_only`/`deny_staging_vm` first handle; routing tests | `scripts/caddy-routing-test.sh` |
 | Every secret key exists in SOPS | `scripts/check-instance.sh` (`secrets-keys-test.py`), CI's `instance` job |
-| Lint gates; `CI Gate` is the only required check | `.github/workflows/ci.yml` (`lint`, which runs `scripts/lint.sh`), `.ansible-lint` |
+| Lint gates; `CI Gate` is the only required check; a tree that passed, or a documentation-only change, skips the other jobs | `.github/workflows/ci.yml` (`lint`, which runs `scripts/lint.sh`; `verdict`, which runs `scripts/ci-verdict.sh`), `.ansible-lint` |
 | `generated.yml`/`known_hosts` are bot-written | `instance/inventory/group_vars/all/generated.yml`, `.github/workflows/platform-deploy.yml` ("Commit generated state") |
 | Body caps equal the listener caps; webhooks-mcp contracts C1–C9 | `docs/decisions.md`; webhooks-mcp `docs/contracts.md` |
 | The platform's tests run on `examples/instance`, whose tenants are the fixtures; the extra fixture `ok-ldap` (`scripts/tenant-fixtures/`) is built beside its registry (a subnet or host port must be free in both); manifest values are `${…}` references, never Jinja; retire semantics (directory name = project, never `-v`) | `examples/instance/README.md`; `docs/runbooks/onboard-service.md` § Edge tenants |

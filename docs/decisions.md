@@ -259,6 +259,22 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
   In CI the `caddy-image` job builds Caddy once and the `caddy` and `tenant-stack` jobs load it, so `Core` also skips the
   role's `caddy_build` task (`TENANT_STACK_TEST_CADDY_LOADED=1`) and asserts instead that the compose file the role wrote
   asks for that job's build: the same Dockerfile, build arguments and image name. Without the flag the role builds.
+- **One CI run per change: a push whose tree already passed runs nothing** (`scripts/ci-verdict.sh`, `ci.yml`'s `verdict`
+  job). Every job but `verdict` and `CI Gate` runs only when `verdict` says so. A push to `main` is skipped when its tree
+  (`git rev-parse 'HEAD^{tree}'`, the workflows and scripts included) was recorded by a run the script believes: `ci.yml`'s,
+  in this repository, a `pull_request` run, green, and of the head of the pull request GitHub lists as merged into the
+  pushed commit. A run records its tree (artifact `ci-green-<tree>`, 30 days) only after every job passed. So a merge with
+  `main` unmoved runs once, on the pull request; a merge with `main` moved has another tree and runs again. A dispatched
+  run (the bump workflow's) always runs and is never believed. A change to `docs/`, `README.md`, `CLAUDE.md` and
+  `AGENTS.md` only is skipped too: a pull request's, or a push's onto a commit whose own push ran green. Any doubt
+  (GitHub not answering, no pull request listed) runs everything. `CI Gate` takes a skipped job as passed only when
+  `verdict` said not to run, and fails when `verdict` failed or was cancelled, so `release.yml`'s guard, which reads only
+  the `CI Gate` check on `main`'s head, still passes on a skipped run and on nothing else. The documentation set and the
+  repository are the caller's (arguments and `GITHUB_REPOSITORY`), so another repository can run the script from a
+  checkout of this one. Costs: the suites that read documentation (`requirements-rows-test.py` and
+  `authelia-config-test.py` read `docs/versions.md`; `instance-paths-test.py` reads the commands in every Markdown file) do
+  not run for a documentation-only change, so a break there shows on the next change that is not one; and a pull request
+  run of the same head commit against another base is not told apart from the merged one, which takes write access here.
 - **Owner strings are searched for, not remembered** (stage 3, task 3). `scripts/owner-strings-test.py` reads
   `<instance>/owner-strings.txt` and fails on a tracked file outside `instance/`, the home side and `scripts/owner-instance-test.py`
   that matches, Markdown included (task 6: the specs, plans, handoffs, the commsgun, happybabytracker and SSO runbooks and
