@@ -1261,10 +1261,10 @@ class Tenant(unittest.TestCase):
 
 
 class CiWorkflow(unittest.TestCase):
-    def test_ci_can_be_dispatched_and_this_test_runs_in_lint(self):
+    def test_ci_can_be_dispatched_and_this_test_runs_in_unit(self):
         ci = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
         self.assertIn("workflow_dispatch", ci[True])
-        self.assertTrue(any("bump-image-pin-test.py" in s.get("run", "") for s in ci["jobs"]["lint"]["steps"]))
+        self.assertTrue(any("bump-image-pin-test.py" in s.get("run", "") for s in ci["jobs"]["unit"]["steps"]))
 
 
 if __name__ == "__main__":

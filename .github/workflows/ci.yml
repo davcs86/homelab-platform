@@ -32,22 +32,35 @@ jobs:
       - run: pip install -r requirements.txt
       - uses: ./.github/actions/instance
       - run: scripts/install-collections.sh
-      - name: yamllint
-        run: yamllint -s .
-      - name: ansible-lint
-        run: ansible-lint
-      - name: Syntax check every playbook
-        run: for p in playbooks/*.yml; do ansible-playbook --syntax-check "$p"; done
-      - name: shellcheck
-        run: shellcheck scripts/*.sh
-      - name: actionlint on the workflows (pinned in versions.yml, checksum-verified)
-        run: scripts/lint-workflows.sh
+      - name: yamllint, ansible-lint, every playbook's syntax, shellcheck, the pinned actionlint (all run; any failure fails)
+        run: scripts/lint.sh
+
+  unit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      PLATFORM_INSTANCE_DIR: examples/instance  # the platform's tests run on the example instance
+      PYTHONDONTWRITEBYTECODE: "1"  # children get it through scripts/child_env.py's allow-list
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.13"
+      - run: pip install -r requirements.txt
+      - uses: ./.github/actions/instance
+      - run: scripts/install-collections.sh
+      - name: ci.yml's jobs - every test script named or excepted, linters and suites apart, the gate waits for every job
+        run: python3 scripts/ci-jobs-test.py
       - name: One instance directory, resolved alike by Python, shell and Ansible; no other file spells a path into it
         run: python3 scripts/instance-paths-test.py
       - name: Workflows that commit state (the token the caller names, checked first, pushed in the instance's repository)
         run: python3 scripts/workflow-push-test.py
       - name: Callers and called workflows (thin callers at one commit, two trees, confirm before any secret, the actions' paths)
         run: python3 scripts/callers-test.py
+      - name: scripts/pin.sh, the one shell reader of versions.yml (shapes read and refused, every pin, no other reader)
+        run: python3 scripts/pin-test.py
       - name: Image-pin bump script and its workflow (offline, fake registry, git and gh)
         run: python3 scripts/bump-image-pin-test.py
       - name: Platform bump script and its workflow (offline, fake gh, git without a remote)
@@ -88,7 +101,7 @@ jobs:
         run: |
           command -v sqlite3 >/dev/null || sudo apt-get install -y --no-install-recommends sqlite3
           sudo -n env "PATH=$PATH" EDGE_BACKUP_TEST_REQUIRE_ROOT="$EDGE_BACKUP_TEST_REQUIRE_ROOT" PLATFORM_INSTANCE_DIR="$PLATFORM_INSTANCE_DIR" \
-            python3 scripts/edge-backup-test.py
+            PYTHONDONTWRITEBYTECODE=1 python3 scripts/edge-backup-test.py
       - name: No plaintext secrets in the instance's secrets; no age identity but the example's test key, used nowhere else
         run: |
           . scripts/instance.sh
@@ -180,15 +193,12 @@ jobs:
       - run: scripts/install-collections.sh
       - name: Build Caddy with pinned plugins
         run: |
-          v=versions.yml
-          docker build \
-            --build-arg CADDY_BUILDER_IMAGE="$(grep '^caddy_builder_image:' $v | cut -d'"' -f2)" \
-            --build-arg CADDY_RUNTIME_IMAGE="$(grep '^caddy_runtime_image:' $v | cut -d'"' -f2)" \
-            --build-arg CADDY_VERSION="$(grep '^caddy_version:' $v | cut -d'"' -f2)" \
-            --build-arg CADDY_GO_TOOLCHAIN="$(grep '^caddy_go_toolchain:' $v | awk '{print $2}')" \
-            --build-arg CADDY_DNS_DESEC_VERSION="$(grep '^caddy_dns_desec_version:' $v | awk '{print $2}')" \
-            --build-arg CADDY_RATELIMIT_COMMIT="$(grep '^caddy_ratelimit_commit:' $v | awk '{print $2}')" \
-            -t edge-caddy:ci roles/stack/files/caddy
+          args=()
+          for k in caddy_builder_image caddy_runtime_image caddy_version caddy_go_toolchain caddy_dns_desec_version caddy_ratelimit_commit; do
+            v="$(scripts/pin.sh "$k")"
+            args+=(--build-arg "${k^^}=$v")
+          done
+          docker build "${args[@]}" -t edge-caddy:ci roles/stack/files/caddy
       - name: Validate rendered Caddyfile
         run: |
           python3 scripts/tenant_test_vars.py --out "$RUNNER_TEMP/model.json"
@@ -232,13 +242,14 @@ jobs:
   ci-gate:
     name: CI Gate
     if: always()
-    needs: [lint, policy, tools, secrets, caddy, sso]
+    needs: [lint, unit, policy, tools, secrets, caddy, sso]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - name: Evaluate upstream results
         run: |
           echo "lint:    ${{ needs.lint.result }}"
+          echo "unit:    ${{ needs.unit.result }}"
           echo "policy:  ${{ needs.policy.result }}"
           echo "tools:   ${{ needs.tools.result }}"
           echo "secrets: ${{ needs.secrets.result }}"

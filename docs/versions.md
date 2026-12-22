@@ -1,6 +1,6 @@
 # Versions
 
-Pins live in three files, each line read by its exact shape (EDGE-01): `versions.yml` at the repo root (the core, rows below), `roles/db_host/versions.yml` (the database host, rows under [Home](#home)) and the instance's `inventory/group_vars/all/tenant-versions.yml` (tenant images, rows in the instance's `docs/tenant-versions.md`). All core pins were at least two weeks old on 2026-10-14 (except the Caddy, Gatus and ntfy pins raised on 2026-11-22 for known CVEs, and headscale raised on 2026-12-08 for Tailscale 1.106 clients); container images are pinned by digest, binaries by checksum.
+Pins live in three files, each line read by its shape, not by a YAML parser (EDGE-01): `versions.yml` at the repo root (the core, rows below; shell reads it through `scripts/pin.sh` only), `roles/db_host/versions.yml` (the database host, rows under [Home](#home)) and the instance's `inventory/group_vars/all/tenant-versions.yml` (tenant images, rows in the instance's `docs/tenant-versions.md`). All core pins were at least two weeks old on 2026-10-14 (except the Caddy, Gatus and ntfy pins raised on 2026-11-22 for known CVEs, and headscale raised on 2026-12-08 for Tailscale 1.106 clients); container images are pinned by digest, binaries by checksum.
 
 | Component | Pin | Why this one |
 |---|---|---|

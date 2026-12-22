@@ -11,7 +11,7 @@ import sys
 import tempfile
 from unittest import mock
 
-PASSED = ("PATH", "LANG", "LC_ALL", "LC_CTYPE", "TZ", "VIRTUAL_ENV", "TMPDIR")
+PASSED = ("PATH", "LANG", "LC_ALL", "LC_CTYPE", "TZ", "VIRTUAL_ENV", "TMPDIR", "PYTHONDONTWRITEBYTECODE")
 SET = ("HOME", "DIGITALOCEAN_TOKEN")
 RERUN = "--child-env"  # marks the re-run; it is honoured only in an environment of allow-listed names
 _home = []

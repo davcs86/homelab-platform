@@ -48,15 +48,12 @@ jobs:
       - uses: ./platform/.github/actions/setup
       - name: Build Caddy with pinned plugins
         run: |
-          v=versions.yml
-          docker build \
-            --build-arg CADDY_BUILDER_IMAGE="$(grep '^caddy_builder_image:' $v | cut -d'"' -f2)" \
-            --build-arg CADDY_RUNTIME_IMAGE="$(grep '^caddy_runtime_image:' $v | cut -d'"' -f2)" \
-            --build-arg CADDY_VERSION="$(grep '^caddy_version:' $v | cut -d'"' -f2)" \
-            --build-arg CADDY_GO_TOOLCHAIN="$(grep '^caddy_go_toolchain:' $v | awk '{print $2}')" \
-            --build-arg CADDY_DNS_DESEC_VERSION="$(grep '^caddy_dns_desec_version:' $v | awk '{print $2}')" \
-            --build-arg CADDY_RATELIMIT_COMMIT="$(grep '^caddy_ratelimit_commit:' $v | awk '{print $2}')" \
-            -t edge-caddy:ci roles/stack/files/caddy
+          args=()
+          for k in caddy_builder_image caddy_runtime_image caddy_version caddy_go_toolchain caddy_dns_desec_version caddy_ratelimit_commit; do
+            v="$(scripts/pin.sh "$k")"
+            args+=(--build-arg "${k^^}=$v")
+          done
+          docker build "${args[@]}" -t edge-caddy:ci roles/stack/files/caddy
       - name: check-instance on the caller's instance (secret values skipped without a key; tenant images started)
         env:
           START_SKIP: ${{ inputs.start_skip }}
