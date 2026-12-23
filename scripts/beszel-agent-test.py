@@ -133,5 +133,38 @@ class Asserts(unittest.TestCase):
         self.assertIn("beszel_hub_public_key", failed[0]["msg"])
 
 
+class HubAddress(unittest.TestCase):
+    TASKS = yaml.safe_load((ROLE / "tasks/main.yml").read_text())
+    TEMPLATE = "/etc/cloud/templates/hosts.debian.tmpl"
+
+    @unittest.skipUnless(shutil.which("ansible-playbook"), "ansible-playbook is required")
+    def test_the_hub_address_is_in_cloud_inits_template_too(self):
+        """cloud-init rewrites /etc/hosts from its template on every boot; a host without the template gets /etc/hosts alone."""
+        want = "100.64.0.1 monitor.example.test"
+        picked = [t for t in self.TASKS if "hosts" in t["name"] or t["name"].startswith("The hub's private name")]
+        self.assertEqual(len(picked), 2)
+        for cloud_init, address in ((True, "100.64.0.1"), (False, "100.64.0.1"), (True, "")):
+            with self.subTest(cloud_init=cloud_init, address=address):
+                d = Path(tempfile.mkdtemp())
+                self.addCleanup(shutil.rmtree, d)
+                hosts, template = d / "hosts", d / "hosts.debian.tmpl"
+                hosts.write_text("127.0.0.1 localhost\n")
+                if cloud_init:
+                    template.write_text("## template:jinja\n127.0.1.1 {{fqdn}} {{hostname}}\n127.0.0.1 localhost\n")
+                tasks = json.loads(json.dumps(picked).replace(self.TEMPLATE, str(template)).replace("/etc/hosts'", f"{hosts}'"))
+                (d / "play.yml").write_text(yaml.safe_dump([{
+                    "hosts": "localhost", "gather_facts": False, "tasks": tasks,
+                    "vars": {"beszel_agent_hub_address": address, "monitor_private_hostname": "monitor.example.test"}}]))
+                for _ in range(2):  # the second run must not add the line again
+                    r = subprocess.run(["ansible-playbook", "-i", "localhost,", "-c", "local", str(d / "play.yml")], cwd=d,
+                                       capture_output=True, text=True, env=child_env(), timeout=300)
+                    self.assertEqual(r.returncode, 0, r.stdout[-2000:])
+                self.assertEqual(hosts.read_text().splitlines().count(want), 1 if address else 0)
+                self.assertEqual(template.exists(), cloud_init)
+                if cloud_init:
+                    self.assertEqual(template.read_text().splitlines().count(want), 1 if address else 0)
+                    self.assertIn("{{fqdn}}", template.read_text())
+
+
 if __name__ == "__main__":
     unittest.main()

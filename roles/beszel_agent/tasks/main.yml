@@ -135,11 +135,19 @@
   no_log: true
   notify: Restart beszel-agent
 
+# cloud-init rewrites /etc/hosts from this template on every boot, so the line must be in both.
+- name: The cloud-init template of /etc/hosts, on a guest that has one
+  ansible.builtin.stat:
+    path: /etc/cloud/templates/hosts.debian.tmpl
+  register: _beszel_hosts_template
+  when: beszel_agent_hub_address | length > 0
+
 - name: The hub's private name resolves to the edge
   ansible.builtin.lineinfile:
-    path: /etc/hosts
+    path: "{{ item }}"
     regexp: '^\S+\s+{{ monitor_private_hostname | regex_escape }}(\s|$)'
     line: "{{ beszel_agent_hub_address }} {{ monitor_private_hostname }}"
+  loop: "{{ ['/etc/hosts'] + (['/etc/cloud/templates/hosts.debian.tmpl'] if _beszel_hosts_template.stat.exists | default(false) else []) }}"
   when: beszel_agent_hub_address | length > 0
 
 - name: Agent environment

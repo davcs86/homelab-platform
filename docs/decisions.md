@@ -821,6 +821,9 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
   IPv4 from headscale on every deploy and writes it to the edge's `/etc/hosts`. If the address ever changes, backups fail until the next deploy.
   The backup role does the same for `backup`: the nightly `rsync` over ssh died with "Could not resolve hostname backup.ts…" (verify run 39),
   and it fails the same way while `backup` is not a registered tailnet node (the deploy then says so).
+- **cloud-init rewrites `/etc/hosts` on every boot of a guest with `manage_etc_hosts`.** The 2026-12-22 reboot dropped the hub's line on
+  `backup` (`--accept-dns=false`), and its Beszel agent logged "no such host" until the next converge. The beszel_agent role writes the line to
+  `/etc/cloud/templates/hosts.debian.tmpl` as well.
 - **The backup host is a Proxmox VM on a quota-bound stopgap dataset, and it prunes itself.** No SATA disk was free (only an M.2 slot and
   OCuLink), so the archive disk is a 16G vdisk on `rpool/data/backup-stopgap` (quota 20G; a 20G image inside a 20G quota would fail when full).
   That shares the Proxmox pool's failure domain; it still leaves the droplet (7 days in `/var/backups/edge`) as the independent copy, and `qm disk move`
