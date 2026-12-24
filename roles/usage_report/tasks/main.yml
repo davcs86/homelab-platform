@@ -80,8 +80,9 @@
             TimeoutStartSec=5min
             StateDirectory=edge-usage
             StateDirectoryMode=0700
-            # The minutes since the last collect would be in no week's report. A failed collect does not stop the mail.
-            ExecStartPre=-/usr/local/sbin/edge-usage collect
+            # The minutes since the last collect would be in no week's report. A collect that fails or hangs does not stop the
+            # mail: `-` ignores an exit code but not the unit's start timeout, so timeout(1) must end the collect first.
+            ExecStartPre=-/usr/bin/timeout 2min /usr/local/sbin/edge-usage collect
             ExecStart=/usr/local/sbin/edge-usage send
             Restart=on-failure
             # Retries keep the unit out of "failed", so OnFailure= fires once, after the last one.

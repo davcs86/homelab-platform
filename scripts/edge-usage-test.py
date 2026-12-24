@@ -529,7 +529,8 @@ class Role(unittest.TestCase):
             self.assertIn("TimeoutStartSec=5min", self.lines(unit))
 
     def test_the_send_collects_first(self):                        # or the minutes since the last collect are in no week's report
-        self.assertIn("ExecStartPre=-/usr/local/sbin/edge-usage collect", self.lines("edge-usage-send.service"))
+        self.assertIn("ExecStartPre=-/usr/bin/timeout 2min /usr/local/sbin/edge-usage collect",
+                      self.lines("edge-usage-send.service"))
 
     def test_a_plan_on_a_new_edge_passes(self):                    # the enable and restart conditions of headscale-key-expiry
         units = self.named("Usage report units")
