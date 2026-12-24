@@ -50,9 +50,10 @@ class InstanceSchema(unittest.TestCase):
 
     def test_the_example_sets_every_required_value(self):
         self.assertEqual(self.check()[0], 0)
-        # The hub's public key exists only once init-secrets has printed it: optional, its shape checked when set.
-        self.assertEqual(set(SCHEMA["required"]) | {"beszel_hub_public_key"}, set(yaml.safe_load(self.main.read_text())))
-        self.assertNotIn("beszel_hub_public_key", SCHEMA["required"])
+        # Optional: the hub's public key exists only once init-secrets has printed it; the usage report is a choice.
+        optional = {"beszel_hub_public_key", "usage_report"}
+        self.assertEqual(set(SCHEMA["required"]) | optional, set(yaml.safe_load(self.main.read_text())))
+        self.assertFalse(optional & set(SCHEMA["required"]))
 
     def test_an_instance_without_the_hubs_public_key_yet_is_valid(self):
         self.edit(lambda d: d.pop("beszel_hub_public_key"))
@@ -62,6 +63,21 @@ class InstanceSchema(unittest.TestCase):
                            text=True, env=child_env({"PLATFORM_INSTANCE_DIR": str(self.inst), "PYTHONPATH": str(ROOT / "scripts")}),
                            timeout=120, cwd=ROOT)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_usage_report_is_optional_and_whole(self):
+        self.edit(lambda d: d.pop("usage_report"))
+        self.assertEqual(self.check()[0], 0, self.check()[1])
+        report = yaml.safe_load((instance.vars_dir(tenant_test_vars.EXAMPLE) / "main.yml").read_text())["usage_report"]
+        for key in ("url", "app", "key", "to"):
+            with self.subTest(missing=key):
+                self.edit(lambda d, k=key: d.update(usage_report={n: v for n, v in report.items() if n != k}))
+                rc, out = self.check()
+                self.assertEqual(rc, 1, out)
+                self.assertIn(f"usage_report: '{key}' is a required property", out)
+        self.edit(lambda d: d.update(usage_report={**report, "url": 9302}))
+        rc, out = self.check()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("usage_report.url: wrong type", out)
 
     def test_a_missing_value_is_named(self):
         self.edit(lambda d: d.pop("do_region"))

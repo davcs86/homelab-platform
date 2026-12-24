@@ -41,6 +41,9 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
     no loaded SOPS file holds is listed without `token:`, with a message naming it: the hub keeps an existing system's
     token and history, and a new one stays pending with a random token (`SyncSystems`, verified on the pinned hub). Hub
     history is not backed up.
+- **The edge keeps its own week of usage samples for the weekly email.** Beszel keeps 1-minute rows for one hour, and its
+  longer rows hold no container peak, so a week's container p99 and max cannot be read back from the hub. `roles/usage_report`
+  copies the 1-minute rows into SQLite every 30 minutes (eight days kept, not backed up).
 - **Daily verify runs unattended.** Its external job has no `production` gate; its only secret is the
   `firewall:read` repo secret `DIGITALOCEAN_READ_TOKEN`. The tailnet job stays gated and manual-only.
 - **The tenant bump PRs (webhooks-mcp, commsgun, happybabytracker) are opened with the workflow token, not `PUSH_TOKEN`.** `PUSH_TOKEN` stays production-gated and
@@ -904,3 +907,8 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
   platform is at the root in its own CI and in `platform/` for a caller. The `setup` action therefore resolves its
   repository's root in a first shell step (`cd "$GITHUB_ACTION_PATH/../../.."`, then `$PWD`) and hands that to both;
   the collections' key is `requirements.yml`'s hash from the same step. A warm cache skips Galaxy entirely.
+
+- **`no_log` does not keep a templating error out of the log.** A value that fails to resolve inside a `no_log` task (a secret
+  key the SOPS file does not hold) censors the result, but Ansible's `[ERROR]` trace still quotes the inventory lines
+  around the expression, so a recipient written beside a key lands in the public deploy log. `roles/usage_report` first
+  asserts each value `is defined`, which fails naming only the key; `scripts/edge-usage-test.py` reproduces it.

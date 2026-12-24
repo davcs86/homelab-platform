@@ -66,7 +66,7 @@ Read only the row that matches the task.
 | Rotate the deSEC ACME token; let it issue for a new public hostname | `docs/runbooks/acme-token.md` |
 | Restore headscale; edge unreachable (break glass); stack down after reboot | `docs/runbooks/recovery.md` |
 | Alert setup (healthchecks.io email, ntfy on the phone) | `docs/runbooks/alerts.md` |
-| Beszel hub and agents: add a system, owner login, rotate a token or the superuser password, a rebuilt machine | `docs/runbooks/monitoring.md`, `docs/decisions.md` (Design decisions: "Beszel logs in only by a pre-linked OIDC subject") |
+| Beszel hub and agents: add a system, owner login, rotate a token or the superuser password, a rebuilt machine, the weekly usage email | `docs/runbooks/monitoring.md`, `docs/decisions.md` (Design decisions: "Beszel logs in only by a pre-linked OIDC subject") |
 | Backup host, Proxmox heartbeat, app VM | `<github-owner>/homelab-proxmox`: `docs/runbooks/home-side.md` |
 | Build or change the DB host (PostgreSQL, TimescaleDB, PgBouncer, pgBackRest) | `<github-owner>/homelab-proxmox`: `docs/runbooks/db-host.md`, `playbooks/db.yml` |
 | Add a workload (tag, grants, shared Postgres, staging route) | `docs/runbooks/onboard-service.md` |

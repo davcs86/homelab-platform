@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""scripts/edge_usage.py: hub rows to samples, eight days in SQLite, the week's figures and exact text, reading the hub, sending."""
+"""scripts/edge_usage.py: hub rows to samples, eight days in SQLite, the week's figures and exact text, reading the hub, sending;
+roles/usage_report, which installs it."""
 import io
 import json
 import socket
@@ -17,10 +18,13 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
+import jinja2
+import yaml
+
 ROOT = Path(__file__).resolve().parent.parent
 sys.dont_write_bytecode = True  # no .pyc under scripts/: other suites read the tree
 sys.path.insert(0, str(ROOT / "scripts"))
-from child_env import isolate, patched_environ  # noqa: E402
+from child_env import child_env, isolate, patched_environ  # noqa: E402
 
 isolate()  # in-process production code starts its children under the allow-list
 
@@ -407,6 +411,100 @@ class ReadHub(unittest.TestCase):
         found = [dict(r) for r in db.execute(eu.SQL)]
         self.assertEqual([(r["kind"], r["id"], r["name"]) for r in found], [("m", "m1", "db"), ("c", "c1", "db")])
         self.assertEqual(eu.samples(found)[2], 0)
+
+
+class Role(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        role = ROOT / "roles/usage_report"
+        cls.defaults = yaml.safe_load((role / "defaults/main.yml").read_text())
+        cls.main = yaml.safe_load((role / "tasks/main.yml").read_text())
+        cls.tasks = cls.main[0]["block"]
+        render = jinja2.Environment(undefined=jinja2.StrictUndefined).from_string
+        cls.files = {item["name"]: render(item["content"]).render(cls.defaults)
+                     for t in cls.tasks for item in t.get("loop", []) if isinstance(item, dict) and "content" in item}
+
+    def named(self, name):
+        (task,) = [t for t in self.tasks if t["name"] == name]
+        return task
+
+    def lines(self, unit):
+        return self.files[unit].splitlines()
+
+    def test_the_role_runs_last(self):
+        plays = yaml.safe_load((ROOT / "playbooks/site.yml").read_text())
+        self.assertEqual(plays[-1]["roles"][-1], "usage_report")
+
+    def test_the_role_does_nothing_without_usage_report(self):
+        (block,) = self.main
+        self.assertEqual((block["when"], set(block)), ("usage_report is defined", {"name", "when", "block"}))
+
+    def test_the_config_is_root_only_and_never_logged(self):
+        task = self.named("Usage report settings")
+        self.assertEqual(task["ansible.builtin.copy"],
+                         {"dest": str(eu.CONFIG), "mode": "0600", "content": "{{ usage_report | to_json }}"})
+        self.assertIs(task["no_log"], True)
+        self.assertIs(self.named("Every usage report value resolves")["no_log"], True)
+        reads = [t["name"] for t in self.tasks if "usage_report." in yaml.safe_dump(t) or "usage_report |" in yaml.safe_dump(t)]
+        guard = self.named("Every usage report value resolves")
+        self.assertEqual(reads, [guard["name"], task["name"]])
+
+    def test_a_value_that_does_not_resolve_is_named_and_the_inventory_is_not_quoted(self):  # a deploy's log is public
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "playbooks").mkdir()
+            (Path(tmp) / "scripts").symlink_to(ROOT / "scripts")    # the role installs playbook_dir/../scripts/edge_usage.py
+            play = Path(tmp) / "playbooks/play.yml"
+            play.write_text(yaml.safe_dump([{"hosts": "localhost", "gather_facts": False,
+                                             "roles": [str(ROOT / "roles/usage_report")]}]))
+            (Path(tmp) / "vars.yml").write_text(
+                'tenant_secrets: {}\nusage_report:\n  url: http://127.0.0.1:9\n  app: a\n  to: CANARY-TO@example.com\n'
+                '  key: "{{ tenant_secrets[\'gone\'].key }}"\n')
+            r = subprocess.run(["ansible-playbook", "-c", "local", "-i", "localhost,", "--check", "--diff", "-e", "@vars.yml",
+                                str(play)], capture_output=True, text=True, cwd=tmp, env=child_env(), timeout=120)
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertIn("usage_report.key does not resolve", r.stdout + r.stderr)
+        self.assertNotIn("CANARY", r.stdout + r.stderr)
+
+    def test_the_directories_are_root_only_before_the_first_run(self):
+        task = self.named("Usage report directories")
+        self.assertEqual(task["ansible.builtin.file"], {"path": "{{ item }}", "state": "directory", "mode": "0700"})
+        self.assertEqual(task["loop"], [str(eu.CONFIG.parent), str(eu.STATE)])
+
+    def test_the_script_is_the_repositorys(self):
+        self.assertEqual(self.named("Usage report script")["ansible.builtin.copy"],
+                         {"src": "{{ playbook_dir }}/../scripts/edge_usage.py", "dest": "/usr/local/sbin/edge-usage", "mode": "0750"})
+
+    def test_the_units(self):
+        collect_service, send_service = self.lines("edge-usage-collect.service"), self.lines("edge-usage-send.service")
+        collect_timer, send_timer = self.lines("edge-usage-collect.timer"), self.lines("edge-usage-send.timer")
+        self.assertIn("OnCalendar=*:05/30", collect_timer)         # the hub deletes hour-old rows at minute 8
+        self.assertIn("OnCalendar=Mon *-*-* 08:17:00 UTC", send_timer)
+        self.assertIn("Persistent=true", send_timer)
+        self.assertIn("ExecStart=/usr/local/sbin/edge-usage collect", collect_service)
+        self.assertIn("ExecStart=/usr/local/sbin/edge-usage send", send_service)
+        for line in ("Type=oneshot", "StateDirectory=edge-usage", "StateDirectoryMode=0700", "OnFailure=edge-notify@%n.service"):
+            self.assertIn(line, collect_service)
+            self.assertIn(line, send_service)
+        for line in ("Restart=on-failure", "RestartMode=direct", "RestartSec=5min", "StartLimitIntervalSec=1h", "StartLimitBurst=4"):
+            self.assertIn(line, send_service)                      # without RestartMode=direct, OnFailure= fires on every try
+        for name in ("StartLimitIntervalSec=1h", "StartLimitBurst=4"):  # systemd reads the start limit from [Unit] only
+            self.assertLess(send_service.index(name), send_service.index("[Service]"))
+
+    def test_a_plan_on_a_new_edge_passes(self):                    # the enable and restart conditions of headscale-key-expiry
+        units = self.named("Usage report units")
+        self.assertEqual({i["name"] for i in units["loop"]},
+                         {f"edge-usage-{job}.{ext}" for job in ("collect", "send") for ext in ("service", "timer")})
+        self.assertEqual(units["register"], "_usage_units")
+        enable = self.named("Enable the usage report timers")
+        self.assertEqual(enable["ansible.builtin.systemd_service"],
+                         {"name": "{{ item }}", "enabled": True, "state": "started", "daemon_reload": True})
+        self.assertEqual(enable["loop"], ["edge-usage-collect.timer", "edge-usage-send.timer"])
+        self.assertEqual(enable["when"], "not (ansible_check_mode and _usage_units is changed)")
+        restart = self.named("Restart a usage report timer whose unit changed")
+        self.assertEqual(restart["ansible.builtin.systemd_service"],
+                         {"name": "{{ item.item.name }}", "state": "restarted", "daemon_reload": True})
+        self.assertEqual(restart["loop"], "{{ _usage_units.results | selectattr('item.name', 'match', '.*[.]timer$') }}")
+        self.assertEqual(restart["when"], ["item is changed", "not ansible_check_mode"])
 
 
 if __name__ == "__main__":
