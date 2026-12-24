@@ -24,7 +24,7 @@ cp "$vol_root/edge_headscale-data/_data/noise_private.key" "$work/headscale/"
 cp "$vol_root/edge_headscale-data/_data/derp_server_private.key" "$work/headscale/"
 cp {{ edge_root }}/headscale/config.yaml {{ edge_root }}/headscale/policy.hujson {{ edge_root }}/headscale/extra-records.json "$work/headscale/"
 
-# As the app's uid ($4) with no capabilities: a root sqlite3 would create -wal/-shm the app cannot open.
+# Least privilege: the read needs only the app's uid ($4), and no capabilities.
 # The app's uid cannot traverse Docker's 0710/0701 dirs, so it reaches _data through a private bind mount.
 snapshot_as_app() {
   local src_dir="$vol_root/$1/_data" dir

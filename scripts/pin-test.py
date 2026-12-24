@@ -81,6 +81,11 @@ class Shapes(unittest.TestCase):
 
 
 class TheRealFile(unittest.TestCase):
+    def test_the_plays_read_this_file_through_a_link(self):
+        link = ROOT / "playbooks/group_vars/all/versions.yml"
+        self.assertTrue(link.is_symlink(), "a copy, which drifts from the pins")
+        self.assertEqual(link.resolve(), VERSIONS.resolve())
+
     def test_every_pin_reads_as_yaml_reads_it(self):
         """A string pin prints its value whichever way its line is quoted; a mapping (the apt package sets) is refused."""
         pins = yaml.safe_load(VERSIONS.read_text())

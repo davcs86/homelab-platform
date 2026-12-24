@@ -487,7 +487,7 @@ def unclean_children(text, production=False):
                 out.append(f"{n.lineno}: {ast.unparse(scope.parent.get(n, n))}")
             elif base == "subprocess" and attr not in SUBPROCESS_DATA and not (called and attr in SPAWN):
                 out.append(f"{n.lineno}: {ast.unparse(n)}")
-            elif base == "subprocess" and called:
+            elif base == "subprocess" and attr in SPAWN:
                 call = scope.parent[n]
                 env = next((k.value for k in call.keywords if k.arg == "env"), None)
                 if env is None or not _clean(env, scope, call, frozenset()):
@@ -647,7 +647,9 @@ class ChildEnvironment(unittest.TestCase):
                 "import subprocess\nsubprocess.run(['x'], stdout=subprocess.PIPE, env=child_env())\n",
                 "import subprocess\ndef r(env=None):\n    subprocess.run(['x'], env=env or child_env())\nr()\nr(env=child_env({'A': '1'}))\n",
                 "import subprocess\ne = child_env()\nsubprocess.run(['x'], env={**e, 'A': '1'})\n",
-                "import subprocess\nsubprocess.run(['x'], env={'PATH': '/usr/bin'})\n")
+                "import subprocess\nsubprocess.run(['x'], env={'PATH': '/usr/bin'})\n",
+                "import subprocess\nraise subprocess.CalledProcessError(1, ['x'])\n",
+                "import subprocess\nr = subprocess.CompletedProcess(['x'], 0, '', '')\n")
         for text in good:
             with self.subTest(text):
                 self.assertEqual(unclean_children(text), [])
