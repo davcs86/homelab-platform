@@ -31,7 +31,8 @@
       ansible.builtin.copy:
         dest: /etc/edge-usage/config.json
         mode: "0600"
-        content: "{{ usage_report | to_json }}"
+        # Only the keys asserted above: any other one could fail to resolve and quote these lines.
+        content: "{{ {'url': usage_report.url, 'app': usage_report.app, 'key': usage_report.key, 'to': usage_report.to} | to_json }}"
       no_log: true
 
     - name: Usage report units
@@ -49,6 +50,8 @@
 
             [Service]
             Type=oneshot
+            # A oneshot has no start timeout: a hung read would stop the timer and never alert.
+            TimeoutStartSec=5min
             StateDirectory=edge-usage
             StateDirectoryMode=0700
             ExecStart=/usr/local/sbin/edge-usage collect

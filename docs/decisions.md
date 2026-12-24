@@ -907,8 +907,8 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
   platform is at the root in its own CI and in `platform/` for a caller. The `setup` action therefore resolves its
   repository's root in a first shell step (`cd "$GITHUB_ACTION_PATH/../../.."`, then `$PWD`) and hands that to both;
   the collections' key is `requirements.yml`'s hash from the same step. A warm cache skips Galaxy entirely.
-
 - **`no_log` does not keep a templating error out of the log.** A value that fails to resolve inside a `no_log` task (a secret
   key the SOPS file does not hold) censors the result, but Ansible's `[ERROR]` trace still quotes the inventory lines
   around the expression, so a recipient written beside a key lands in the public deploy log. `roles/usage_report` first
-  asserts each value `is defined`, which fails naming only the key; `scripts/edge-usage-test.py` reproduces it.
+  asserts each value it writes `is defined`, which fails naming only the key, and reads no other key;
+  `scripts/edge-usage-test.py` reproduces both.

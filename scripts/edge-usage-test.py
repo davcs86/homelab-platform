@@ -3,6 +3,7 @@
 roles/usage_report, which installs it."""
 import io
 import json
+import re
 import socket
 import sqlite3
 import stat
@@ -441,29 +442,38 @@ class Role(unittest.TestCase):
 
     def test_the_config_is_root_only_and_never_logged(self):
         task = self.named("Usage report settings")
-        self.assertEqual(task["ansible.builtin.copy"],
-                         {"dest": str(eu.CONFIG), "mode": "0600", "content": "{{ usage_report | to_json }}"})
+        content = "{{ {%s} | to_json }}" % ", ".join(f"'{k}': usage_report.{k}" for k in ("url", "app", "key", "to"))
+        self.assertEqual(task["ansible.builtin.copy"], {"dest": str(eu.CONFIG), "mode": "0600", "content": content})
         self.assertIs(task["no_log"], True)
         self.assertIs(self.named("Every usage report value resolves")["no_log"], True)
-        reads = [t["name"] for t in self.tasks if "usage_report." in yaml.safe_dump(t) or "usage_report |" in yaml.safe_dump(t)]
+        reads = [t["name"] for t in self.tasks if re.search(r"\busage_report\b", yaml.safe_dump(t))]  # any way of reading it
         guard = self.named("Every usage report value resolves")
         self.assertEqual(reads, [guard["name"], task["name"]])
 
-    def test_a_value_that_does_not_resolve_is_named_and_the_inventory_is_not_quoted(self):  # a deploy's log is public
+    def play_the_role(self, settings):
+        """ansible-playbook --check of the role with these lines under usage_report; a deploy's log is public."""
         with tempfile.TemporaryDirectory() as tmp:
             (Path(tmp) / "playbooks").mkdir()
             (Path(tmp) / "scripts").symlink_to(ROOT / "scripts")    # the role installs playbook_dir/../scripts/edge_usage.py
             play = Path(tmp) / "playbooks/play.yml"
             play.write_text(yaml.safe_dump([{"hosts": "localhost", "gather_facts": False,
                                              "roles": [str(ROOT / "roles/usage_report")]}]))
-            (Path(tmp) / "vars.yml").write_text(
-                'tenant_secrets: {}\nusage_report:\n  url: http://127.0.0.1:9\n  app: a\n  to: CANARY-TO@example.com\n'
-                '  key: "{{ tenant_secrets[\'gone\'].key }}"\n')
+            (Path(tmp) / "vars.yml").write_text("tenant_secrets: {}\nusage_report:\n" + "".join(f"  {x}\n" for x in settings))
             r = subprocess.run(["ansible-playbook", "-c", "local", "-i", "localhost,", "--check", "--diff", "-e", "@vars.yml",
                                 str(play)], capture_output=True, text=True, cwd=tmp, env=child_env(), timeout=120)
-        self.assertNotEqual(r.returncode, 0, r.stdout)
-        self.assertIn("usage_report.key does not resolve", r.stdout + r.stderr)
         self.assertNotIn("CANARY", r.stdout + r.stderr)
+        return r.returncode, r.stdout + r.stderr
+
+    def test_a_value_that_does_not_resolve_is_named_and_the_inventory_is_not_quoted(self):
+        rc, out = self.play_the_role(["url: http://127.0.0.1:9", "app: a", "to: CANARY-TO@example.com",
+                                      "key: \"{{ tenant_secrets['gone'].key }}\""])
+        self.assertNotEqual(rc, 0, out)
+        self.assertIn("usage_report.key does not resolve", out)
+
+    def test_a_key_the_role_does_not_know_is_never_evaluated(self):
+        rc, out = self.play_the_role(["url: http://127.0.0.1:9", "app: a", "key: CANARY-KEY", "to: CANARY-TO@example.com",
+                                      "cc: \"{{ tenant_secrets['gone'].key }}\""])
+        self.assertEqual(rc, 0, out)
 
     def test_the_directories_are_root_only_before_the_first_run(self):
         task = self.named("Usage report directories")
@@ -489,6 +499,9 @@ class Role(unittest.TestCase):
             self.assertIn(line, send_service)                      # without RestartMode=direct, OnFailure= fires on every try
         for name in ("StartLimitIntervalSec=1h", "StartLimitBurst=4"):  # systemd reads the start limit from [Unit] only
             self.assertLess(send_service.index(name), send_service.index("[Service]"))
+
+    def test_a_collect_that_never_returns_fails(self):             # a oneshot's start timeout is infinite
+        self.assertIn("TimeoutStartSec=5min", self.lines("edge-usage-collect.service"))
 
     def test_a_plan_on_a_new_edge_passes(self):                    # the enable and restart conditions of headscale-key-expiry
         units = self.named("Usage report units")

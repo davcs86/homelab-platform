@@ -337,6 +337,7 @@
     },
     "usage_report": {
       "type": "object",
+      "additionalProperties": false,
       "required": [
         "url",
         "app",

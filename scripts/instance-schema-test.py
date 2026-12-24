@@ -78,6 +78,11 @@ class InstanceSchema(unittest.TestCase):
         rc, out = self.check()
         self.assertEqual(rc, 1, out)
         self.assertIn("usage_report.url: wrong type", out)
+        self.edit(lambda d: d.update(usage_report={**report, "cc": "CANARY@example.com"}))
+        rc, out = self.check()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("usage_report: wrong type", out)
+        self.assertNotIn("CANARY", out)
 
     def test_a_missing_value_is_named(self):
         self.edit(lambda d: d.pop("do_region"))

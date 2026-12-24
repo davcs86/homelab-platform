@@ -83,7 +83,7 @@ a machine's total memory, and `days` and `cover` to show how much of the week wa
 1-minute rows into `/var/lib/edge-usage` every half hour and mails the table through commsgun on
 Monday at 08:17 UTC (`usage_report_send_schedule`); a failed send is retried, then alerts over ntfy.
 
-It is off until the inventory sets `usage_report`, all four keys strings:
+It is off until the inventory sets `usage_report`: these four keys, all strings, and no other:
 
 | Key | What |
 |---|---|
@@ -96,6 +96,11 @@ On the edge, `sudo edge-usage report` prints the table without sending it, and `
 sends it now. A second send in the same ISO week is a duplicate, which commsgun drops. The week's mail is saved in
 `/var/lib/edge-usage/outbox/<week>.json` and keeps the recipient it was written with: after correcting a refused
 recipient, delete that file first.
+
+A start of a failing send returns only after the last retry has failed, about 20 minutes later: four tries, 5 minutes
+apart, then the fifth is refused and the alert fires. Those tries use up the unit's four starts per hour, so for up to
+an hour after the first one systemd refuses a new start, with a message that blames the control process. Run
+`sudo systemctl reset-failed edge-usage-send` before starting it again.
 
 To turn it off, remove `usage_report` and disable both timers on the edge
 (`sudo systemctl disable --now edge-usage-collect.timer edge-usage-send.timer`): the role does not remove them.
