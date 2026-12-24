@@ -341,7 +341,7 @@ class Cli(unittest.TestCase):
         self.assertEqual(db.execute("SELECT machine FROM machine").fetchall(), [("db",)])
 
     def test_collect_says_briefly_that_the_hub_cannot_be_read(self):
-        error = subprocess.CalledProcessError(1, ["unshare"], "row data", "stderr text")
+        error = eu.subprocess.CalledProcessError(1, ["unshare"], "row data", "stderr text")
         with mock.patch.object(eu.subprocess, "run", side_effect=error), mock.patch.object(eu, "RUN", self.tmp):
             rc, out = self.run_main("collect")
         self.assertEqual((rc, out), (1, "edge_usage: error: reading the hub failed (exit 1)\n"))
@@ -370,7 +370,7 @@ class ReadHub(unittest.TestCase):
             seen.append((argv, kwargs, mount.parent, stat.S_IMODE(mount.stat().st_mode)))
             if error:
                 raise error
-            return subprocess.CompletedProcess(argv, 0, stdout, "")
+            return eu.subprocess.CompletedProcess(argv, 0, stdout, "")
 
         with mock.patch.object(eu.subprocess, "run", run):
             return eu.read_hub(Path("/data/dir")), seen
@@ -391,7 +391,7 @@ class ReadHub(unittest.TestCase):
 
     def test_a_failing_command_raises_and_leaves_no_mount_point(self):
         with self.assertRaises(eu.UsageError):
-            self.read(error=subprocess.CalledProcessError(1, ["unshare"]))
+            self.read(error=eu.subprocess.CalledProcessError(1, ["unshare"]))
         self.assertEqual(list(self.run_dir.iterdir()), [])
 
     def test_the_query_yields_the_1_minute_hub_rows(self):
