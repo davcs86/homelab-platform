@@ -81,7 +81,7 @@ class InstanceSchema(unittest.TestCase):
         self.edit(lambda d: d.update(usage_report={**report, "cc": "CANARY@example.com"}))
         rc, out = self.check()
         self.assertEqual(rc, 1, out)
-        self.assertIn("usage_report: wrong type", out)
+        self.assertIn("usage_report: Additional properties are not allowed ('cc' was unexpected)", out)
         self.assertNotIn("CANARY", out)
 
     def test_a_missing_value_is_named(self):

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""The instance's values (inventory group_vars) against schemas/instance.schema.json: exit 1 naming each missing key or
-wrong type, never a value. Imports no module that builds the model, so a bad value is reported here, not as a traceback."""
+"""The instance's values (inventory group_vars) against schemas/instance.schema.json: exit 1 naming each missing key,
+unknown key or wrong type, never a value. Imports no module that builds the model, so a bad value is reported here, not as a traceback."""
 import json
 import sys
 from pathlib import Path
@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parent.parent
 def main():
     from jsonschema import Draft202012Validator
     v = tenant_model.load_vars(*instance.edge_vars_files())
-    found = sorted(f"{'.'.join(map(str, e.absolute_path)) or '(root)'}: {e.message if e.validator == 'required' else e.schema.get('description', 'wrong type') if e.validator == 'not' else 'wrong type'}"
+    found = sorted(f"{'.'.join(map(str, e.absolute_path)) or '(root)'}: {e.message if e.validator in ('required', 'additionalProperties') else e.schema.get('description', 'wrong type') if e.validator == 'not' else 'wrong type'}"
                    for e in Draft202012Validator(json.loads((ROOT / "schemas/instance.schema.json").read_text())).iter_errors(v))
     names = [s.get("name") for s in v.get("beszel_systems", []) if isinstance(s, dict)]
     if len(names) != len(set(names)):
