@@ -77,8 +77,11 @@
 
             [Service]
             Type=oneshot
+            TimeoutStartSec=5min
             StateDirectory=edge-usage
             StateDirectoryMode=0700
+            # The minutes since the last collect would be in no week's report. A failed collect does not stop the mail.
+            ExecStartPre=-/usr/local/sbin/edge-usage collect
             ExecStart=/usr/local/sbin/edge-usage send
             Restart=on-failure
             # Retries keep the unit out of "failed", so OnFailure= fires once, after the last one.

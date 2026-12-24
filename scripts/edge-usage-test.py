@@ -123,6 +123,13 @@ class Stored(unittest.TestCase):
         row = self.stored(count=4 * 1440 + 1)
         self.assertEqual((row["days"], row["cover"]), ("7.0", "57.1"))
 
+    def test_a_restarting_container_is_not_sampled(self):           # Docker lists it, its stats are empty: Beszel sends 0 and 0
+        both = '[{"n": "steady", "c": 1, "m": 60}, {"n": "crashing", "c": 1, "m": 60}]'
+        one = both.replace('"crashing", "c": 1, "m": 60', '"crashing", "c": 0, "m": 0')
+        self.put([hub("c", f"r{n}", "db", one if n % 2 else both, END - n * MINUTE) for n in range(7 * 1440)])
+        self.assertEqual([(r["container"], r["cover"], r["mem_avg"]) for r in eu.rows(self.db, END)],
+                         [("crashing", "50.0", "60"), ("steady", "100.0", "60")])
+
     def test_the_eighth_day_counts_for_days_but_not_for_the_figures(self):
         self.put([hub("m", "r1", "db", machine(used=700, total=768), END - timedelta(days=7, hours=12)),
                   hub("m", "r2", "db", machine(cpu=2.0, used=300, total=768), END - 2 * MINUTE),
@@ -341,6 +348,10 @@ class Cli(unittest.TestCase):
         self.addCleanup(db.close)
         self.assertEqual(db.execute("SELECT machine FROM machine").fetchall(), [("db",)])
 
+    def test_collect_without_a_machine_is_a_fault(self):            # the edge's own agent always reports
+        with mock.patch.object(eu, "read_hub", return_value=[]):
+            self.assertEqual(self.run_main("collect"), (1, "collect: 0 machine, 0 container, 0 refused\n"))
+
     def test_collect_says_briefly_that_the_hub_cannot_be_read(self):
         error = eu.subprocess.CalledProcessError(1, ["unshare"], "row data", "stderr text")
         with mock.patch.object(eu.subprocess, "run", side_effect=error), mock.patch.object(eu, "RUN", self.tmp):
@@ -381,11 +392,23 @@ class ReadHub(unittest.TestCase):
         self.assertEqual(rows, [{"kind": "m"}])
         self.assertEqual(argv[:8], ["unshare", "--mount", "--propagation", "private", "--", "sh", "-c",
                                     'mount --bind "$1" "$2" && exec setpriv --reuid=10001 --regid=10001 --clear-groups '
-                                    'sqlite3 -readonly -json "$2/data.db" "$3"'])
+                                    'sqlite3 -readonly -cmd ".timeout 5000" -json "$2/data.db" "$3"'])
         self.assertEqual(argv[8:10], ["sh", "/data/dir"])
         self.assertEqual((len(argv), argv[11], parent, mode), (12, eu.SQL, self.run_dir, 0o755))
         self.assertTrue(kwargs["check"])
         self.assertEqual(list(self.run_dir.iterdir()), [])
+
+    def test_it_waits_for_a_locked_database(self):                 # two collects at once on a stopped hub, or the hub starting
+        held = sqlite3.connect(self.run_dir / "data.db", isolation_level=None, check_same_thread=False)
+        self.addCleanup(held.close)
+        held.executescript("CREATE TABLE t (x); INSERT INTO t VALUES (1); BEGIN EXCLUSIVE")
+        release = threading.Timer(0.5, held.execute, ("COMMIT",))
+        release.start()
+        self.addCleanup(release.join)
+        command = eu.READ.partition("--clear-groups ")[2]           # the mount and the uid need root
+        r = subprocess.run(["sh", "-c", command, "sh", "", str(self.run_dir), "SELECT x FROM t"], capture_output=True, text=True,
+                           env=child_env(), timeout=60)
+        self.assertEqual((r.returncode, r.stdout), (0, '[{"x":1}]\n'), r.stderr)
 
     def test_no_output_is_no_rows(self):
         self.assertEqual(self.read("")[0], [])
@@ -449,6 +472,7 @@ class Role(unittest.TestCase):
         reads = [t["name"] for t in self.tasks if re.search(r"\busage_report\b", yaml.safe_dump(t))]  # any way of reading it
         guard = self.named("Every usage report value resolves")
         self.assertEqual(reads, [guard["name"], task["name"]])
+        self.assertEqual(guard["loop"], ["url", "app", "key", "to"])
 
     def play_the_role(self, settings):
         """ansible-playbook --check of the role with these lines under usage_report; a deploy's log is public."""
@@ -500,8 +524,12 @@ class Role(unittest.TestCase):
         for name in ("StartLimitIntervalSec=1h", "StartLimitBurst=4"):  # systemd reads the start limit from [Unit] only
             self.assertLess(send_service.index(name), send_service.index("[Service]"))
 
-    def test_a_collect_that_never_returns_fails(self):             # a oneshot's start timeout is infinite
-        self.assertIn("TimeoutStartSec=5min", self.lines("edge-usage-collect.service"))
+    def test_a_run_that_never_returns_fails(self):                 # a oneshot's start timeout is infinite
+        for unit in ("edge-usage-collect.service", "edge-usage-send.service"):
+            self.assertIn("TimeoutStartSec=5min", self.lines(unit))
+
+    def test_the_send_collects_first(self):                        # or the minutes since the last collect are in no week's report
+        self.assertIn("ExecStartPre=-/usr/local/sbin/edge-usage collect", self.lines("edge-usage-send.service"))
 
     def test_a_plan_on_a_new_edge_passes(self):                    # the enable and restart conditions of headscale-key-expiry
         units = self.named("Usage report units")

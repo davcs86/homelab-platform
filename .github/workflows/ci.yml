@@ -152,7 +152,9 @@ jobs:
       - name: Beszel setup - OIDC provider and the owner's subject link (fake PocketBase)
         run: python3 scripts/beszel-setup-test.py
       - name: Usage report - samples, percentiles, the email's exact text, one mail a week (fake commsgun)
-        run: python3 scripts/edge-usage-test.py
+        run: |
+          command -v sqlite3 >/dev/null || sudo apt-get install -y --no-install-recommends sqlite3
+          python3 scripts/edge-usage-test.py
       - name: Backup scripts and units; a tenant's snapshot under writes, as root in a Docker-like tree
         env:
           EDGE_BACKUP_TEST_REQUIRE_ROOT: "1"

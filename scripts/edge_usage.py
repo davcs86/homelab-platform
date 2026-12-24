@@ -36,9 +36,10 @@ RUN = Path("/run")
 SQL = " UNION ALL ".join(
     f"SELECT '{kind}' AS kind, t.id, s.name, t.created, t.stats FROM {table} t JOIN systems s ON s.id = t.system "
     "WHERE t.type = '1m'" for kind, table in (("m", "system_stats"), ("c", "container_stats")))
-# The hub's uid: a root sqlite3 would create -wal/-shm the hub cannot open. It cannot traverse Docker's dirs, so bind.
+# Least privilege: the read needs only the hub's uid. That uid cannot traverse Docker's directories, hence the bind mount.
+# The wait: a second reader of a stopped hub, or the hub starting, locks the database for a moment.
 READ = ('mount --bind "$1" "$2" && exec setpriv --reuid=10001 --regid=10001 --clear-groups '
-        'sqlite3 -readonly -json "$2/data.db" "$3"')
+        'sqlite3 -readonly -cmd ".timeout 5000" -json "$2/data.db" "$3"')
 
 
 class UsageError(Exception):
@@ -68,7 +69,7 @@ def samples(hub_rows: list[dict]) -> tuple[list[tuple], list[tuple], int]:
             at = int(datetime.fromisoformat(row["created"]).timestamp())
             if row["kind"] == "m":
                 total, used = stats["mem"][0], stats["mem"][1]
-                used += stats["swap"][1] if "swap" in stats else 0  # Beszel omits swap when it is zero
+                used += stats["swap"][1] if "swap" in stats else 0  # Beszel omits swap when the machine has none
                 machines.append((row["id"], name, at, _number(stats["cpu"]), _number(used) / MIB, _number(total) / MIB))
                 continue
             if not isinstance(stats, list):
@@ -78,9 +79,12 @@ def samples(hub_rows: list[dict]) -> tuple[list[tuple], list[tuple], int]:
             continue
         for c in stats:
             try:
-                containers.append((row["id"], name, _name(c["n"]), at, _number(c["c"]), _number(c["m"])))
+                sample = (row["id"], name, _name(c["n"]), at, _number(c["c"]), _number(c["m"]))
             except unreadable:
                 bad += 1
+                continue
+            if sample[-1]:  # Docker lists a restarting container with empty stats, which Beszel sends as 0 MiB
+                containers.append(sample)
     return machines, containers, bad
 
 
@@ -220,7 +224,7 @@ def collect() -> int:
     finally:
         db.close()
     print(f"collect: {len(machines)} machine, {len(containers)} container, {bad} refused")
-    return 1 if bad else 0
+    return 1 if bad or not machines else 0  # the edge's own agent always reports
 
 
 def utcnow() -> datetime:
