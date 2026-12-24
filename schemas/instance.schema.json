@@ -334,6 +334,30 @@
     },
     "tailnet_v6_prefix": {
       "type": "string"
+    },
+    "usage_report": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "url",
+        "app",
+        "key",
+        "to"
+      ],
+      "properties": {
+        "url": {
+          "type": "string"
+        },
+        "app": {
+          "type": "string"
+        },
+        "key": {
+          "type": "string"
+        },
+        "to": {
+          "type": "string"
+        }
+      }
     }
   }
 }

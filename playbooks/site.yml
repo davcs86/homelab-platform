@@ -92,6 +92,7 @@
     - role: pgbackrest_repo
       when: pgbackrest_repo_enabled | bool
     - deploy_key
+    - usage_report
   post_tasks:
     # Each entry is a tenant name, or a name and its problems by secret key or setting path: never a value.
     - name: Every tenant is deployed

@@ -108,6 +108,13 @@ authelia_oidc_clients:
       - "https://{{ monitor_public_hostname }}/"
     key: authelia_client_secret_beszel_pbkdf2
 
+# ---------- Usage report ----------
+usage_report:   # optional: the weekly CPU and memory email, sent through commsgun
+  url: http://127.0.0.1:9302
+  app: a
+  key: "{{ tenant_secrets['ok-files'].app_key_a }}"
+  to: owner@example.com
+
 # ---------- Backups ----------
 backup_schedule: "*-*-* 00,12:00:00 UTC"
 reboot_schedule: "*-*-* 02:00:00 UTC"

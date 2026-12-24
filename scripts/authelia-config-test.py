@@ -83,7 +83,7 @@ def load_vars():
 
 
 def with_secrets(vars, s):
-    assert LAZY_KEYS == {"sso_smtp"}, f"inventory keys reading secrets: {sorted(LAZY_KEYS)}; only sso_smtp is wrapped"
+    assert LAZY_KEYS - {"usage_report"} == {"sso_smtp"}, f"inventory keys reading secrets: {sorted(LAZY_KEYS)}; only sso_smtp is wrapped"
     # As roles/secrets_load sets them: a tenant's keys only in its own file, under their names there
     # (the files follow the instance's own model, whatever model a test renders with).
     owned = {flat: (t["name"], n) for t in V["edge_tenant_model"]["tenants"] for flat, n in tenant_model.owned_keys(t).items()}

@@ -75,3 +75,44 @@ sudo docker compose -f /opt/edge/compose.yml exec beszel /beszel superuser upser
 then `sops set instance/secrets/platform.sops.yaml '["beszel_user_password"]' '"<new password>"'` and **deploy**. The
 password is visible in the edge's process list while the command runs. It may not contain `'`, `\` or a line break
 (deploy asserts it). The account has no password login on the public name: only the deploy script uses it, on `127.0.0.1`.
+
+## Usage report
+
+A weekly email with each machine's and container's CPU and memory over the last seven days: average, p95, p99 and max,
+a machine's total memory, and `days` and `cover` to show how much of the week was sampled; a container is not sampled
+while it restarts. A machine's memory includes its swap in use; a container's excludes it, because Beszel has no such
+figure. The edge copies the hub's 1-minute rows into `/var/lib/edge-usage` every half hour, and once more before it mails
+the table through commsgun on Monday at 08:17 UTC (`usage_report_send_schedule`); a failed send is retried, then alerts
+over ntfy.
+
+It is off until the inventory sets `usage_report`: these four keys, all strings, and no other:
+
+| Key | What |
+|---|---|
+| `url` | commsgun's enqueue API on the edge, e.g. `http://127.0.0.1:9302` |
+| `app` | the commsgun app id the mail is sent as |
+| `key` | that app's key, read from its SOPS value (`{{ tenant_secrets[...] }}`), never written in the inventory |
+| `to` | the recipient |
+
+On the edge, `sudo edge-usage report` prints the table without sending it, and `sudo systemctl start edge-usage-send`
+sends it now. The first send of an ISO week saves the mail in `/var/lib/edge-usage/outbox/<week>.json`, and every later
+one sends that file again, recipient and date included. Delete it first if you corrected a refused recipient, or if the
+failed send is more than 3 days old, because the script that reads the mail refuses an older table. Once commsgun has
+accepted the week's mail, it drops a repeat and refuses a changed one (409): a corrected recipient then works from the
+next ISO week.
+
+A start of a failing send returns only after the last retry has failed, about 20 minutes later: four tries, 5 minutes
+apart, then the fifth is refused and the alert fires. Those tries use up the unit's four starts per hour, so for up to
+an hour after the first one systemd refuses a new start, with a message that blames the control process. Run
+`sudo systemctl reset-failed edge-usage-send` before starting it again.
+
+To turn it off, remove `usage_report`, then on the edge disable both timers and delete the app key, the recipient and the
+samples, which the role does not do:
+
+```sh
+sudo systemctl disable --now edge-usage-collect.timer edge-usage-send.timer
+sudo rm -r /etc/edge-usage /var/lib/edge-usage
+```
+
+Turned on again after a Monday has passed, it sends at once (`Persistent=true`): a mail with two hours of samples at most,
+or a failure with "no samples" if the hub cannot be read.

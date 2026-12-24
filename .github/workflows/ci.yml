@@ -151,6 +151,10 @@ jobs:
         run: python3 scripts/sso-sync-test.py
       - name: Beszel setup - OIDC provider and the owner's subject link (fake PocketBase)
         run: python3 scripts/beszel-setup-test.py
+      - name: Usage report - samples, percentiles, the email's exact text, one mail a week (fake commsgun)
+        run: |
+          command -v sqlite3 >/dev/null || sudo apt-get install -y --no-install-recommends sqlite3
+          python3 scripts/edge-usage-test.py
       - name: Backup scripts and units; a tenant's snapshot under writes, as root in a Docker-like tree
         env:
           EDGE_BACKUP_TEST_REQUIRE_ROOT: "1"
@@ -338,6 +342,13 @@ jobs:
         env:
           BESZEL_OIDC_TEST_REQUIRE_DOCKER: "1"
         run: python3 scripts/beszel-oidc-test.py
+      - name: Pinned Beszel hub - the usage report reads its 1-minute rows, the hub running and stopped, as root as on the edge
+        env:
+          BESZEL_OIDC_TEST_REQUIRE_DOCKER: "1"
+        run: |
+          command -v sqlite3 >/dev/null || sudo apt-get install -y --no-install-recommends sqlite3
+          sudo -n env "PATH=$PATH" BESZEL_OIDC_TEST_REQUIRE_DOCKER="$BESZEL_OIDC_TEST_REQUIRE_DOCKER" PLATFORM_INSTANCE_DIR="$PLATFORM_INSTANCE_DIR" \
+            PYTHONDONTWRITEBYTECODE=1 python3 scripts/usage-report-hub-test.py
 
   tenant-stack:
     needs: [verdict, caddy-image]

@@ -1,0 +1,128 @@
+---
+- name: The weekly usage report, where the instance asks for it
+  when: usage_report is defined
+  block:
+    # A templating error quotes inventory lines into the public log despite no_log; `is defined` does not.
+    - name: Every usage report value resolves
+      ansible.builtin.assert:
+        that: usage_report[item] is defined
+        fail_msg: "usage_report.{{ item }} does not resolve"
+        quiet: true
+      loop: [url, app, key, to]
+      no_log: true
+
+    # Made here: a first run by hand would create the state directory with a looser mode.
+    - name: Usage report directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        mode: "0700"
+      loop:
+        - /etc/edge-usage
+        - /var/lib/edge-usage
+
+    - name: Usage report script
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../scripts/edge_usage.py"
+        dest: /usr/local/sbin/edge-usage
+        mode: "0750"
+
+    - name: Usage report settings
+      ansible.builtin.copy:
+        dest: /etc/edge-usage/config.json
+        mode: "0600"
+        # Only the keys asserted above: any other one could fail to resolve and quote these lines.
+        content: "{{ {'url': usage_report.url, 'app': usage_report.app, 'key': usage_report.key, 'to': usage_report.to} | to_json }}"
+      no_log: true
+
+    - name: Usage report units
+      ansible.builtin.copy:
+        dest: "/etc/systemd/system/{{ item.name }}"
+        mode: "0644"
+        content: "{{ item.content }}"
+      loop:
+        - name: edge-usage-collect.service
+          content: |
+            [Unit]
+            Description=Copy the hub's 1-minute rows into the week's samples
+            After=docker.service
+            OnFailure=edge-notify@%n.service
+
+            [Service]
+            Type=oneshot
+            # A oneshot has no start timeout: a hung read would stop the timer and never alert.
+            TimeoutStartSec=5min
+            StateDirectory=edge-usage
+            StateDirectoryMode=0700
+            ExecStart=/usr/local/sbin/edge-usage collect
+        - name: edge-usage-collect.timer
+          content: |
+            [Unit]
+            Description=Collect usage samples every 30 minutes
+
+            # The hub deletes 1-minute rows older than an hour, at minute 8.
+            [Timer]
+            OnCalendar=*:05/30
+
+            [Install]
+            WantedBy=timers.target
+        - name: edge-usage-send.service
+          content: |
+            [Unit]
+            Description=Mail the week's CPU and memory usage
+            After=docker.service
+            OnFailure=edge-notify@%n.service
+            StartLimitIntervalSec=1h
+            StartLimitBurst=4
+
+            [Service]
+            Type=oneshot
+            TimeoutStartSec=5min
+            StateDirectory=edge-usage
+            StateDirectoryMode=0700
+            # The minutes since the last collect would be in no week's report. A collect that fails or hangs does not stop the
+            # mail: `-` ignores an exit code but not the unit's start timeout, so timeout(1) must end the collect first.
+            ExecStartPre=-/usr/bin/timeout 2m /usr/local/sbin/edge-usage collect
+            ExecStart=/usr/local/sbin/edge-usage send
+            Restart=on-failure
+            # Retries keep the unit out of "failed", so OnFailure= fires once, after the last one.
+            RestartMode=direct
+            RestartSec=5min
+        - name: edge-usage-send.timer
+          content: |
+            [Unit]
+            Description=Weekly usage report
+
+            [Timer]
+            OnCalendar={{ usage_report_send_schedule }}
+            Persistent=true
+
+            [Install]
+            WantedBy=timers.target
+      loop_control:
+        label: "{{ item.name }}"
+      register: _usage_units
+
+    # A plan writes no unit, and systemd_service fails on a missing one even under --check.
+    - name: Enable the usage report timers
+      ansible.builtin.systemd_service:
+        name: "{{ item }}"
+        enabled: true
+        state: started
+        daemon_reload: true
+      loop:
+        - edge-usage-collect.timer
+        - edge-usage-send.timer
+      when: not (ansible_check_mode and _usage_units is changed)
+
+    - name: Restart a usage report timer whose unit changed
+      ansible.builtin.systemd_service:
+        name: "{{ item.item.name }}"
+        state: restarted
+        daemon_reload: true
+      loop: "{{ _usage_units.results | selectattr('item.name', 'match', '.*[.]timer$') }}"
+      loop_control:
+        label: "{{ item.item.name }}"
+      when:
+        - item is changed
+        - not ansible_check_mode

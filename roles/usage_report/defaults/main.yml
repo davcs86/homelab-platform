@@ -1,0 +1,3 @@
+---
+# Clear of the backups (00 and 12 UTC) and of a reboot for updates (02:00 Pacific).
+usage_report_send_schedule: "Mon *-*-* 08:17:00 UTC"
