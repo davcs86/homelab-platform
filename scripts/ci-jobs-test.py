@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """ci.yml's jobs: every test script under scripts/ is named in it or in the stated exceptions, the linters (scripts/lint.sh
-only) and the suites run in two jobs, each Docker suite in its own, Caddy is built in one job and loaded by those that
-run it, every job but verdict and CI Gate runs only when verdict says so for its group (lint and unit by run, the rest by
-full), and CI Gate waits for every other job, takes a skipped one as passed only when verdict said not to run its group,
-and records the tree only of a run that ran every job."""
+only) and the suites run in two jobs, each Docker suite in its own (the pinned Beszel hub's two in one), Caddy is built in
+one job and loaded by those that run it, every job but verdict and CI Gate runs only when verdict says so for its group (lint
+and unit by run, the rest by full), and CI Gate waits for every other job, takes a skipped one as passed only when verdict
+said not to run its group, and records the tree only of a run that ran every job."""
 import re
 import sys
 import unittest
@@ -53,7 +53,7 @@ class Suites(unittest.TestCase):
 
 class Docker(unittest.TestCase):
     def test_each_docker_suite_runs_in_its_own_job(self):
-        for job, suites in (("sso-stack", ["sso-stack-test.py"]), ("beszel-oidc", ["beszel-oidc-test.py"]),
+        for job, suites in (("sso-stack", ["sso-stack-test.py"]), ("beszel-oidc", ["beszel-oidc-test.py", "usage-report-hub-test.py"]),
                             ("tenant-stack", ["tenant-stack-test.py"]), ("check-mode", ["check-mode-test.py", "plan-report-test.py"])):
             with self.subTest(job=job):
                 self.assertEqual(TEST.findall(runs(job)), suites)

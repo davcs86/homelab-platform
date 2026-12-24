@@ -340,6 +340,13 @@ jobs:
         env:
           BESZEL_OIDC_TEST_REQUIRE_DOCKER: "1"
         run: python3 scripts/beszel-oidc-test.py
+      - name: Pinned Beszel hub - the usage report reads its 1-minute rows, the hub running and stopped, as root as on the edge
+        env:
+          BESZEL_OIDC_TEST_REQUIRE_DOCKER: "1"
+        run: |
+          command -v sqlite3 >/dev/null || sudo apt-get install -y --no-install-recommends sqlite3
+          sudo -n env "PATH=$PATH" BESZEL_OIDC_TEST_REQUIRE_DOCKER="$BESZEL_OIDC_TEST_REQUIRE_DOCKER" PLATFORM_INSTANCE_DIR="$PLATFORM_INSTANCE_DIR" \
+            PYTHONDONTWRITEBYTECODE=1 python3 scripts/usage-report-hub-test.py
 
   tenant-stack:
     needs: [verdict, caddy-image]
