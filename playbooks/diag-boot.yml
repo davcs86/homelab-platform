@@ -45,6 +45,7 @@
         journalctl -k -b -1 --no-pager 2>&1 | grep -iE 'out of memory|oom' | tail -n 10
         journalctl -k -b 0 --no-pager 2>&1 | grep -iE 'out of memory|oom' | tail -n 10
         echo "## unattended-upgrades"; tail -n 30 /var/log/unattended-upgrades/unattended-upgrades.log 2>&1
+        echo "## boot-time start, last runs"; journalctl -u edge-boot-up.service --no-pager -o short-iso -n 30 2>&1
         echo "## dead-man, last runs"; journalctl -u edge-deadman.service --no-pager -o short-iso -n 15 2>&1
         echo "## headscale log: first lines of each start, and errors"
         {{ _compose }} logs --no-color --timestamps headscale 2>&1 | grep -iE 'starting|listening|error|fatal|panic|level=(err|fatal)' | tail -n 60

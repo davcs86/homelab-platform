@@ -26,6 +26,8 @@ tenant_test_vars.require_example()
 ROOT = Path(__file__).resolve().parent.parent
 TASKS = yaml.safe_load((ROOT / "roles/monitoring/tasks/main.yml").read_text())
 DEADMAN = next(t for t in TASKS if t.get("name") == "Dead-man check script")["ansible.builtin.copy"]["content"]
+BOOT = next((t for t in TASKS if t.get("name") == "Boot-time start script"), {"ansible.builtin.copy": {"content": ""}})["ansible.builtin.copy"]["content"]
+UNITS = next((t for t in TASKS if t.get("name") == "Boot-time start unit"), {"loop": []})["loop"]
 DIAG = next(p for p in yaml.safe_load((ROOT / "playbooks/diag-boot.yml").read_text()) if "hosts" in p)
 DIAG_SCRIPT = next(t for t in DIAG["tasks"] if t.get("name") == "Collect evidence")["ansible.builtin.shell"]
 V = tenant_test_vars.with_model(tenant_model.load_vars(*instance.edge_vars_files()))
@@ -195,6 +197,93 @@ class Behaviour(unittest.TestCase):
                          (1, "not running: ok-mcp (docker compose failed); unhealthy: none", False))
         self.assertEqual(self.run_deadman(FV, services, ps_failing=("ok",)),
                          (1, "not running: ok (docker ps failed); unhealthy: none", False))
+
+
+BOOT_DOCKER = """#!/bin/bash
+# compose -f F config|ps|up, and inspect. A service is running if listed in F.running; up lists them all.
+key() { echo "$1" | tr '/.' '__'; }
+if [ "$1" = inspect ]; then shift 3; for id in "$@"; do echo "$id status=exited exit=255 error=stub"; done; exit 0; fi
+[ "$1" = compose ] || exit 9
+k="$STATE/$(key "$3")"; shift 3
+case "$*" in
+  "config --services") cat "$k.expected";;
+  "ps --status running --services") cat "$k.running";;
+  "ps -a -q "*) echo "id-$4";;
+  "up -d --no-recreate --no-build --wait --wait-timeout 300")
+    echo "$k" >> "$STATE/ups"
+    if [ -e "$k.upfail" ]; then echo "up failed" >&2; exit 1; fi
+    cp "$k.expected" "$k.running";;
+  *) exit 9;;
+esac
+"""
+
+
+class BootUp(unittest.TestCase):
+    """After a boot, whatever Docker left down is recorded, started and reported."""
+
+    SERVICES = {"edge": ["caddy", "headscale"], "ok": ["ok-api", "ok-ui"], "ok-mcp": ["ok-mcp-app"], "ok-files": ["ok-files-api"]}
+
+    def setUp(self):
+        self.d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.d)
+
+    def boot(self, running=None, upfail=(), absent=()):
+        state, bin_, edge = self.d / "state", self.d / "bin", self.d / "edge"
+        for p in (state, bin_, edge):
+            shutil.rmtree(p, ignore_errors=True)
+            p.mkdir()
+        (bin_ / "docker").write_text(BOOT_DOCKER)
+        (self.d / "notify").write_text('#!/bin/bash\nprintf "%s|%s\\n" "$1" "$2" >> "$STATE/sent"\n')
+        for f in (bin_ / "docker", self.d / "notify"):
+            f.chmod(stat.S_IRWXU)
+        vars = {**FV, "edge_root": str(edge)}
+        for project, f in projects(vars):
+            if project in absent:
+                continue
+            Path(f).parent.mkdir(parents=True, exist_ok=True)
+            Path(f).write_text("")
+            k = state / f.replace("/", "_").replace(".", "_")
+            Path(f"{k}.expected").write_text("".join(s + "\n" for s in self.SERVICES[project]))
+            Path(f"{k}.running").write_text("".join(s + "\n" for s in (running or {}).get(project, self.SERVICES[project])))
+            if project in upfail:
+                Path(f"{k}.upfail").write_text("")
+        script = self.d / "edge-boot-up"
+        script.write_text(J.from_string(BOOT).render(**vars).replace("/usr/local/sbin/edge-notify", str(self.d / "notify")))
+        r = subprocess.run(["bash", str(script)], capture_output=True, text=True,
+                           env=child_env({"PATH": f"{bin_}:{caller_path()}", "STATE": str(state)}))
+        read = lambda n: (state / n).read_text().splitlines() if (state / n).exists() else []  # noqa: E731
+        return r.returncode, r.stdout + r.stderr, read("sent"), len(read("ups"))
+
+    def test_nothing_down_starts_and_sends_nothing(self):
+        code, _, sent, ups = self.boot()
+        self.assertEqual((code, sent, ups), (0, [], 0))
+
+    def test_a_down_service_is_recorded_started_and_reported(self):
+        code, out, sent, ups = self.boot(running={"edge": ["caddy"]})
+        self.assertEqual((code, ups), (0, 1), out)
+        self.assertIn("id-headscale status=exited exit=255 error=stub", out)
+        self.assertEqual(len(sent), 1, sent)
+        self.assertIn("headscale", sent[0])
+        self.assertNotIn("error=stub", sent[0])  # container state stays in the journal
+
+    def test_one_project_failing_does_not_stop_the_others(self):
+        code, out, sent, ups = self.boot(running={"edge": ["caddy"], "ok-files": []}, upfail=("edge",))
+        self.assertEqual((code, ups), (1, 2), out)
+        self.assertIn("ok-files-api", sent[0])
+        self.assertIn("still down: headscale", sent[0])
+
+    def test_a_missing_compose_file_fails_and_the_rest_still_start(self):
+        code, out, sent, ups = self.boot(running={"ok-files": []}, absent=("ok-mcp",))
+        self.assertEqual((code, ups), (1, 1), out)
+        self.assertIn("ok-mcp (no compose file)", sent[0])
+
+    def test_it_runs_once_at_boot_after_docker_and_alerts_when_it_fails(self):
+        unit = next(u for u in UNITS if u["name"] == "edge-boot-up.service")["content"]
+        for line in ("Type=oneshot", "After=docker.service network-online.target", "Requires=docker.service",
+                     "OnFailure=edge-notify@%n.service", "ExecStart=/usr/local/sbin/edge-boot-up", "WantedBy=multi-user.target"):
+            self.assertIn(line, unit.splitlines())
+        enable = next(t for t in TASKS if t.get("name") == "Enable the boot-time start")["ansible.builtin.systemd_service"]
+        self.assertEqual(enable, {"name": "edge-boot-up.service", "enabled": True, "daemon_reload": True})  # never started by a deploy
 
 
 class KeyExpiry(unittest.TestCase):
