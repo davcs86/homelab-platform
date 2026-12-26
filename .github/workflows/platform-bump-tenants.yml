@@ -10,6 +10,10 @@ on:
         description: The instance directory inside the caller's repository
         type: string
         default: .
+      allowed_refs:
+        description: "Space-separated shell patterns for the caller's github.ref: no match fails the run, and only refs/heads/main runs a job here"
+        type: string
+        default: refs/heads/main
       tenant:
         description: Bump only this tenant (its exact registry name); empty bumps every tenant
         type: string
@@ -23,7 +27,36 @@ permissions:
   contents: read
 
 jobs:
+  # No environment and no secret: a run from a ref that allowed_refs does not list ends before a secret is read.
+  ref:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: platform
+    env:
+      PLATFORM_INSTANCE_DIR: ../${{ inputs.instance_path }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository || github.repository }}
+          ref: ${{ job.workflow_sha || 'unresolved-platform-commit' }}
+          path: platform
+          persist-credentials: false
+      - name: The caller's ref is one that allowed_refs lists
+        env:
+          REF: ${{ github.ref }}
+          ALLOWED_REFS: ${{ inputs.allowed_refs }}
+        shell: bash
+        run: scripts/allowed-ref.sh
+
   matrix:
+    needs: ref
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -82,7 +115,7 @@ jobs:
   # No environment gate, so the schedule runs unattended; only the workflow token is used.
   bump:
     name: bump ${{ matrix.tenant }}
-    needs: matrix
+    needs: [ref, matrix]
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 10

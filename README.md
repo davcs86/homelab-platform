@@ -121,7 +121,8 @@ a tenant that fails to start leaves the core and the other tenants running.
 ## Rebuild from scratch
 
 Everything below except steps 1, 4 and the device logins is a button in GitHub Actions; every workflow touching
-the VPS waits for approval on the `production` environment. **deploy** also asks for `confirm`: type the edge host's name as
+the VPS waits for approval on the `production` environment, and runs only from `main` unless its caller's `allowed_refs` lists
+other refs (`docs/decisions.md`). **deploy** also asks for `confirm`: type the edge host's name as
 `instance/inventory/hosts.yml` spells it; anything else stops the run before the approval is asked or a secret is read.
 
 1. **Keys** (once): five ed25519 keys — `sops_admin`, `backup`, `sops_deploy`, `id_ed25519_admin`, `id_ed25519_deploy`.

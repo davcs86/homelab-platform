@@ -10,6 +10,10 @@ on:
         description: The instance directory inside the caller's repository
         type: string
         default: .
+      allowed_refs:
+        description: "Space-separated shell patterns: the caller's github.ref must match one, or the run ends before a secret is read"
+        type: string
+        default: refs/heads/main
       environment:
         description: The caller's environment that holds the secrets; empty for repository secrets
         type: string
@@ -83,7 +87,8 @@ on:
         default: ""
 
 jobs:
-  # No environment and no secret: an unknown action or an unconfirmed removal ends the run before a secret is read.
+  # No environment and no secret: an unknown action, an unconfirmed removal or a ref that allowed_refs does not list ends
+  # the run before a secret is read.
   confirm:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -104,6 +109,12 @@ jobs:
           ref: ${{ job.workflow_sha || 'unresolved-platform-commit' }}
           path: platform
           persist-credentials: false
+      - name: The caller's ref is one that allowed_refs lists
+        env:
+          REF: ${{ github.ref }}
+          ALLOWED_REFS: ${{ inputs.allowed_refs }}
+        shell: bash
+        run: scripts/allowed-ref.sh
       - name: The action is known, and a device that loses its key was typed twice
         env:
           ACTION: ${{ inputs.action }}

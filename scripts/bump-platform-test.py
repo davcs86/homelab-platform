@@ -349,8 +349,8 @@ class Workflow(unittest.TestCase):
 
     def test_only_main_in_the_platform_bump_environment_reads_the_token(self):
         self.assertEqual(self.doc["permissions"], {"contents": "read"})
-        self.assertEqual(list(self.doc["jobs"]), ["bump"])
-        self.assertEqual((self.job["if"], self.job["environment"]), ("github.ref == 'refs/heads/main'", "platform-bump"))
+        self.assertEqual(list(self.doc["jobs"]), ["ref", "bump"])  # ref refuses any ref allowed_refs does not list (scripts/callers-test.py)
+        self.assertEqual((self.job["needs"], self.job["if"], self.job["environment"]), ("ref", "github.ref == 'refs/heads/main'", "platform-bump"))
         self.assertNotIn("permissions", self.job)  # every write is the token's, none the workflow token's
         text = WF.read_text()
         self.assertEqual(text.count("secrets."), 1)

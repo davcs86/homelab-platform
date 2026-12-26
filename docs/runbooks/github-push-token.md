@@ -32,7 +32,7 @@ called workflow reads the environment secret `PUSH_TOKEN` by that fixed name, an
 Each stages its files in the instance's repository (`git -C "$PLATFORM_INSTANCE_DIR"`); only if something changed does it push,
 with the named token in the URL, through `scripts/push-rebase.sh`: fetch, rebase onto what is there now, push, up to 4 tries. The
 pushers commit disjoint files, so a commit another run pushed meanwhile never makes a push fail; a conflict stops without pushing.
-`deploy` and `init-secrets` push to the branch they run on; `node-admin` checks out the newest `main` and pushes to it. The default
+`deploy` and `init-secrets` push to the branch they run on, which is `main` unless the caller's `allowed_refs` lists another; `node-admin` checks out the newest `main` and pushes to it. The default
 `GITHUB_TOKEN` is read-only and the checkout does not keep it. A run with nothing to commit never pushes. `deploy` and, for
 `mint-ci-key`, `mint-key` and `pin-host-key`, `node-admin` stage and push even when an earlier step failed; `node-admin` stages only the paths its play listed, and the play
 writes that list as one of its last tasks, so a play that fails before it commits nothing. If a token is named and the

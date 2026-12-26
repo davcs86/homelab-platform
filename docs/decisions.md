@@ -210,6 +210,17 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
     first job with no environment and no secret that also refuses an unknown action, so neither costs an approval or a
     tailnet join. Nothing without a secret can list headscale's devices, so the check is the typed text, not a lookup.
     The input is optional: a caller that does not pass it keeps every other action. `scripts/callers-test.py` holds both.
+  - **The called workflow refuses a ref its caller did not allow** (2026-12-26). Every called workflow that reads a
+    secret (all but `platform-check-instance`, which runs on pull-request refs) takes `allowed_refs`: shell patterns as
+    `case` reads them, separated by spaces, default `refs/heads/main`. `scripts/allowed-ref.sh` matches the caller's
+    `github.ref` against them and refuses an empty ref or an empty list. It is a step of the first job, which has no
+    environment and reads no secret: of `confirm` in `platform-deploy` and `platform-node-admin`, of a job `ref`
+    elsewhere. Every other job needs that job directly, and verify's tailnet job, which runs after a failed external
+    check, also asks for its success. GitHub Free does not enforce an environment's branch rule for a private
+    repository, so this check is the only one such an instance has; it stops a mistaken dispatch, not a branch that
+    edits its caller. An instance's callers need no guard job of their own, and one that must run elsewhere
+    passes a wider list (`refs/heads/main refs/heads/prepare/?*`). The two bump workflows keep `github.ref ==
+    'refs/heads/main'` on their jobs, so there a wider list only turns a refusal into a skipped run.
   - **A `tailnet` deploy is verified by the caller, in a second job** (2026-12-22). `deploy.yml` in the instance calls
     `platform-verify` after `platform-deploy`, at the same commit, so a deploy that leaves a route, the firewall or the
     tailnet broken ends red:
