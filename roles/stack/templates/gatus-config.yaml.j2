@@ -22,7 +22,7 @@ alerting:
 
 x-public: &public
   client:
-    # Public resolver: tests what the internet sees, not the tailnet split-horizon answer.
+    # Used only for a name missing from the service's extra_hosts (compose.yml.j2); verify tests the internet path.
     dns-resolver: tcp://1.1.1.1:53
     timeout: 10s
 # A followed login redirect answers 200 HTML; probes must see the redirect itself.

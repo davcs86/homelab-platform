@@ -210,6 +210,14 @@ class Gatus(unittest.TestCase):
         self.assertEqual(e["client"]["dns-resolver"], "udp://100.100.100.100:53")
         self.assertEqual(e["alerts"], [{"type": "ntfy"}])
 
+    def test_each_public_name_and_headscale_resolve_to_the_edge_itself(self):
+        compose = yaml.safe_load(jinja2.Environment(undefined=jinja2.ChainableUndefined, trim_blocks=True).from_string(
+            (ROOT / "roles/stack/templates/compose.yml.j2").read_text()).render(**V))
+        gatus = compose["services"]["gatus"]
+        self.assertEqual(gatus["network_mode"], "host")
+        want = {urlsplit(e["url"]).hostname for n, e in ENDPOINTS.items() if e["group"] == "public" or n == "headscale"}
+        self.assertEqual(sorted(gatus["extra_hosts"]), sorted(f"{h}:127.0.0.1" for h in want))
+
     def test_the_monitor_names_are_probed(self):
         pub, priv = ENDPOINTS["monitor-public"], ENDPOINTS["monitor-private"]
         self.assertEqual((pub["group"], pub["url"], pub["client"]["dns-resolver"]), ("public", f"https://{V['monitor_public_hostname']}/", "tcp://1.1.1.1:53"))

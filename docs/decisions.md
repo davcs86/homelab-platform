@@ -16,8 +16,8 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
   only brute-force control until the app adds them.
 - **Access logs** of the `*.public` and `*.private` sites drop every query, `Referer` and `Location` (Known traps); `hs`'s
   drops the OAuth `code`, `state`, `txn`, `agent_cb` and `code_verifier` values. Caddy redacts credential headers.
-- **Monitoring is Gatus**: public probes resolve through 1.1.1.1 (what the internet sees), home probes through
-  MagicDNS; four dead-man heartbeats (Proxmox every 60 s, DB host every 5 min, the twice-daily edge backup + drill, pgBackRest backup) alert when silent.
+- **Monitoring is Gatus**: public probes reach the edge's Caddy on 127.0.0.1 (`extra_hosts`; Known traps), and the `verify`
+  workflow tests the same names from the internet every day; home probes go through MagicDNS; four dead-man heartbeats (Proxmox every 60 s, DB host every 5 min, the twice-daily edge backup + drill, pgBackRest backup) alert when silent.
   healthchecks.io is the dead-man for the edge itself, independent of ntfy and the tailnet.
 - **Beszel logs in only by a pre-linked OIDC subject** (2026-12-21; spec `docs/superpowers/specs/2026-12-21-beszel-monitoring-design.md` in the
   owner's repository). The hub (core service `beszel`, `monitor.public`) has one user, the owner, and `edge-beszel-setup`
@@ -725,10 +725,14 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
   The cost matches the database host's: `tag:ci` reaches the app VMs' sshd, and only this repo's deploy key logs in there.
 - **The gate never prints a failed `compose config`.** compose-go quotes the offending `.env` line in a dotenv parse error, and
   that output reached the job log; the gate prints only `required variable … is missing a value` lines and a fixed message.
+- **The edge cannot count on its own reserved IP.** Since 2026-12-24 `verify`'s STUN capture shows the edge's request to it
+  arrive and be answered, and the answer not come back from DigitalOcean's network. It began twice with a cloud-firewall
+  update, and a reboot cleared it once; why is unknown. The internet is not affected. All 16 public probes were red on
+  2026-12-26, so Gatus gets those names from `extra_hosts`; Docker then drops the host's `/etc/hosts` from the container.
 - **Gatus follows redirects unless `ignore-redirect: true`.** A UI probe behind an auth redirect reported the login page's 200;
   every tailnet probe sets it; the xstockstrat UI probes hit `/trader/api/health` and also check `[BODY].status == ok`.
-- **The UI health path is the one UI route public on prod.** Gatus probes `xstockstrat[-staging].<domain>/trader/api/health` from 1.1.1.1 so a
-  Caddy, DNS or certificate fault shows up that the VM-direct (`*.ts.`) probes cannot see. Prod's `public_routes` therefore routes exactly
+- **The UI health path is the one UI route public on prod.** Gatus probes `xstockstrat[-staging].<domain>/trader/api/health` through Caddy so a
+  Caddy or certificate fault shows up that the VM-direct (`*.ts.`) probes cannot see. Prod's `public_routes` therefore routes exactly
   `GET|HEAD /trader/api/health` to the UI; every other `/trader` path stays 404 there (`scripts/caddy-routing-test.sh`).
 - **The Proxmox toolkit only touches what it marked.** Guests carry the `pve-setup` tag, backup jobs the `pve-setup-` id
   prefix, users the comment `created by pve-setup`; status shows them and undo removes only them, behind a typed
