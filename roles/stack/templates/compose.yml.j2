@@ -64,6 +64,18 @@ services:
     image: {{ gatus_image }}
     # Host networking: probes reach tailnet peers and 100.100.100.100 directly; web UI bound to 127.0.0.1.
     network_mode: host
+    # The reserved IP may not answer the edge itself. With extra_hosts Docker does not copy the host's /etc/hosts,
+    # so headscale's name is listed too.
+    extra_hosts:
+{% set ns = namespace(hosts=[headscale_hostname, authelia_public_hostname, monitor_public_hostname, 'unknown.' ~ public_zone]) %}
+{% for probes in (edge_monitors, edge_tenant_model.probes) %}
+{% for p in probes if p.group == 'public' and p.url is defined %}
+{% set ns.hosts = ns.hosts + [p.url.split('/')[2].split(':')[0]] %}
+{% endfor %}
+{% endfor %}
+{% for h in ns.hosts | unique %}
+      - "{{ h }}:127.0.0.1"
+{% endfor %}
     env_file: [./gatus/gatus.env]
     environment:
       GATUS_CONFIG_PATH: /config/config.yaml
