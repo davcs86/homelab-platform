@@ -44,11 +44,30 @@ class Suites(unittest.TestCase):
 
     def test_lint_runs_no_suite_and_unit_runs_them_without_bytecode(self):
         self.assertEqual(TEST.findall(runs("lint")), [])
-        self.assertEqual(runs("lint").split(), ["pip", "install", "--require-hashes", "-r", "requirements-dev.txt", "scripts/install-collections.sh", "scripts/lint.sh"])
+        self.assertEqual(runs("lint").split(), ["scripts/lint.sh"])
         self.assertTrue(TEST.findall(runs("unit")))
         self.assertEqual(JOBS["unit"]["env"]["PYTHONDONTWRITEBYTECODE"], "1")
         for job in ("lint", "unit"):
             self.assertEqual(JOBS[job]["needs"], "verdict", job)
+
+
+class Setup(unittest.TestCase):
+    def test_lint_and_caddy_set_the_controller_up_with_the_setup_action_only(self):
+        """The action installs the dev set, the collections and the instance paths: a second, inline spelling could drift from it."""
+        for job in ("lint", "caddy"):
+            with self.subTest(job=job):
+                checkout, setup = JOBS[job]["steps"][:2]
+                self.assertEqual(checkout, {"uses": CHECKOUT, "with": {"persist-credentials": False}})
+                self.assertEqual(setup, {"uses": "./.github/actions/setup", "with": {"requirements": "dev"}})
+                for banned in ("pip install", "install-collections", "requirements"):
+                    self.assertNotIn(banned, runs(job))
+                uses = [str(s.get("uses", "")) for s in JOBS[job]["steps"]]
+                self.assertEqual([u for u in uses if u.startswith(("actions/setup-python@", "./")) and u != setup["uses"]], [])
+
+    def test_tools_keeps_the_setup_python_pin_the_bump_workflows_repeat(self):
+        """scripts/bump-image-pin-test.py finds every action pin of platform-bump-tenants.yml in this file, by the line."""
+        self.assertEqual([s for s in JOBS["tools"]["steps"] if "uses" in s][1],
+                         {"uses": "actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0", "with": {"python-version": "3.13"}})
 
 
 class Docker(unittest.TestCase):
