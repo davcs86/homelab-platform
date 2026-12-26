@@ -105,6 +105,10 @@ gone. A push system whose token that deploy could not load comes back pending (`
 container's state/exit code/restart count, the Docker journal of the last three boots, OOM kills, unattended-upgrades
 and dead-man history, and headscale's start/error lines. If the runner cannot join the tailnet, use break glass below.
 
+After every boot `edge-boot-up.service` starts whatever Docker left down, records each such container's state in
+its journal and publishes the service names to ntfy. It never recreates an existing container. A service stopped by
+hand therefore starts again at the next reboot. **diagnose-boot** includes its journal.
+
 Security updates that need a reboot apply at 02:00 America/Los_Angeles (`edge-reboot.timer`, `reboot_schedule`),
 only when `/var/run/reboot-required` exists.
 

@@ -650,6 +650,9 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
   `tailscale up` failed for 4.5 days (headscale not serving) with no alert: `docker ps --filter health=unhealthy`
   does not list exited containers. `edge-deadman` now compares `compose config --services` with
   `compose ps --status running`. Why headscale did not restart: run node-admin → `diagnose-boot`.
+- **Docker can leave a `restart: unless-stopped` service down after a reboot.** On 2026-12-25 headscale stayed
+  `Exited (255)` after the 10:00 UTC update reboot; Docker logged no reason, at shutdown or at boot. Cause unknown
+  (`live-restore` not ruled out). `edge-boot-up` starts what is missing after each boot and records its state first.
 - **`Automatic-Reboot-Time` follows the host clock (UTC)**, so the Pacific window is `edge-reboot.timer` (`roles/base/tasks/main.yml`).
 - **Bootstrap must be re-runnable.** Root's keys are removed partway; the play probes the deploy user first and
   connects as root only if that fails.

@@ -110,6 +110,72 @@
     label: "{{ item.name }}"
   notify: Reload systemd
 
+# Docker has left a restart: unless-stopped service down after a reboot (docs/decisions.md): start what is missing.
+- name: Boot-time start script
+  ansible.builtin.copy:
+    dest: /usr/local/sbin/edge-boot-up
+    mode: "0750"
+    content: |
+      #!/usr/bin/env bash
+      # --no-recreate: a reboot must never apply a compose file that a deploy wrote and did not load.
+      set -uo pipefail
+      started="" down="" failed=0
+      {% for p in ['edge'] + edge_tenant_model.tenants | map(attribute='name') | list %}
+      p={{ p }} f={{ edge_root }}/{{ '' if p == 'edge' else 'tenants/' ~ p ~ '/' }}compose.yml
+      if [ ! -f "$f" ]; then
+        down="$down $p (no compose file)" failed=1
+      elif ! expected="$(docker compose -f "$f" config --services | sort)" \
+          || ! running="$(docker compose -f "$f" ps --status running --services | sort)"; then
+        down="$down $p (docker compose failed)" failed=1
+      else
+        mapfile -t missing < <(comm -23 <(echo "$expected") <(echo "$running"))
+        if [ -n "${missing[*]}" ]; then
+          echo "$p: not running after boot: ${missing[*]}"
+          # The evidence, before anything changes it.
+          for id in $(docker compose -f "$f" ps -a -q "${missing[@]}"); do
+            fmt='{% raw %}{{.Name}} status={{.State.Status}} exit={{.State.ExitCode}}{% endraw %}'
+            fmt+='{% raw %} finished={{.State.FinishedAt}} error={{.State.Error}}{% endraw %}'
+            docker inspect --format "$fmt" "$id"
+          done
+          if docker compose -f "$f" up -d --no-recreate --no-build --wait --wait-timeout 300; then
+            started="$started ${missing[*]}"
+          else
+            down="$down ${missing[*]}" failed=1
+          fi
+        fi
+      fi
+      {% endfor %}
+      if [ -n "$started$down" ]; then
+        /usr/local/sbin/edge-notify "edge: services down after boot" "started:${started:- none}; still down:${down:- none}; journalctl -u edge-boot-up"
+      fi
+      exit "$failed"
+
+- name: Boot-time start unit
+  ansible.builtin.copy:
+    dest: "/etc/systemd/system/{{ item.name }}"
+    mode: "0644"
+    content: "{{ item.content }}"
+  loop:
+    - name: edge-boot-up.service
+      content: |
+        [Unit]
+        Description=Start the services a reboot left down
+        After=docker.service network-online.target
+        Wants=network-online.target
+        Requires=docker.service
+        OnFailure=edge-notify@%n.service
+
+        [Service]
+        Type=oneshot
+        ExecStart=/usr/local/sbin/edge-boot-up
+
+        [Install]
+        WantedBy=multi-user.target
+  loop_control:
+    label: "{{ item.name }}"
+  register: _boot_up_unit
+  notify: Reload systemd
+
 - name: Flush systemd reloads
   ansible.builtin.meta: flush_handlers
 
@@ -118,3 +184,11 @@
     name: edge-deadman.timer
     enabled: true
     state: started
+
+# Enabled, never started: only a boot runs it. A plan writes no unit, and systemd_service fails on a missing one.
+- name: Enable the boot-time start
+  ansible.builtin.systemd_service:
+    name: edge-boot-up.service
+    enabled: true
+    daemon_reload: true
+  when: not (ansible_check_mode and _boot_up_unit is changed)
