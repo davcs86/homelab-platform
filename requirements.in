@@ -1,7 +1,7 @@
 # What a deploy runs on the controller (GitHub Actions runner / workstation); compiled to requirements.txt.
-ansible-core==2.22.0
+ansible-core==2.22.1
 jmespath==1.1.0
 jsonschema==4.26.0
 referencing==0.37.0
 # Secrets bootstrap only.
-bcrypt==5.0.0
+bcrypt==5.1.0
