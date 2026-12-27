@@ -372,7 +372,7 @@ class Workflow(unittest.TestCase):
     def test_permissions_are_read_by_default_and_write_only_in_bump(self):
         wf = load_wf()
         self.assertEqual(wf["permissions"], {"contents": "read"})
-        self.assertEqual(list(wf["jobs"]), ["matrix", "bump"])
+        self.assertEqual(list(wf["jobs"]), ["ref", "matrix", "bump"])
         self.assertNotIn("permissions", wf["jobs"]["matrix"])
         self.assertEqual(bump_job()["permissions"], {"contents": "write", "pull-requests": "write", "actions": "write"})
 
@@ -383,7 +383,7 @@ class Workflow(unittest.TestCase):
         self.assertIn('"$(python3 scripts/tenant_model.py bump-matrix)"', matrix_step()["run"])
         runs = [s.get("run") for s in m["steps"]]
         self.assertLess(runs.index("pip install --require-hashes -r requirements.txt"), runs.index(matrix_step()["run"]))
-        self.assertEqual(bump_job()["needs"], "matrix")
+        self.assertEqual(bump_job()["needs"], ["ref", "matrix"])
         self.assertEqual(bump_job()["strategy"], {"fail-fast": False, "matrix": {"include": "${{ fromJSON(needs.matrix.outputs.include) }}"}})
 
     def test_concurrency_is_per_tenant(self):
@@ -402,10 +402,13 @@ class Workflow(unittest.TestCase):
         self.assertEqual(holders, [script_step()])
 
     def test_every_job_runs_only_from_main_and_is_time_boxed(self):
+        self.assertNotIn("if", jobs()["ref"])  # it runs from any ref, to refuse all but those allowed_refs lists (scripts/callers-test.py)
+        self.assertEqual((jobs()["ref"]["timeout-minutes"], jobs()["ref"]["runs-on"]), (5, "ubuntu-24.04"))
         for name, job in jobs().items():
-            self.assertEqual(job["if"], "github.ref == 'refs/heads/main'", name)
-            self.assertEqual(job["timeout-minutes"], 10, name)
-            self.assertEqual(job["runs-on"], "ubuntu-24.04", name)
+            if name != "ref":
+                self.assertEqual(job["if"], "github.ref == 'refs/heads/main'", name)
+                self.assertEqual(job["timeout-minutes"], 10, name)
+                self.assertEqual(job["runs-on"], "ubuntu-24.04", name)
 
     def test_checkout_comes_first_and_keeps_no_credentials(self):
         for name, job in jobs().items():
@@ -439,7 +442,7 @@ class Workflow(unittest.TestCase):
 
     def test_every_run_step_sets_shell_bash_so_pipefail_holds(self):
         steps = [s for job in jobs().values() for s in job["steps"] if "run" in s]
-        self.assertEqual(len(steps), 4)
+        self.assertEqual(len(steps), 5)
         for s in steps:
             self.assertEqual(s.get("shell"), "bash", s["run"])
 

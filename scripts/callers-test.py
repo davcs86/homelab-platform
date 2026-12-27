@@ -37,6 +37,11 @@ CONFIRM = "The confirmation is the edge host's name"
 SHA_A, SHA_B = "a" * 40, "b" * 40
 MODES = ("tailnet", "plan", "provision", "bootstrap")
 MODE_WORDS = "tailnet, plan, provision or bootstrap"
+# The step that refuses a ref the caller did not allow, and the first job of each workflow that reads a secret, which holds it.
+REF_GUARD = {"name": "The caller's ref is one that allowed_refs lists", "env": {"REF": "${{ github.ref }}", "ALLOWED_REFS": "${{ inputs.allowed_refs }}"},
+             "shell": "bash", "run": "scripts/allowed-ref.sh"}
+GUARDED = {"platform-backup-drill.yml": "ref", "platform-bump-platform.yml": "ref", "platform-bump-tenants.yml": "ref", "platform-deploy.yml": "confirm",
+           "platform-init-secrets.yml": "ref", "platform-node-admin.yml": "confirm", "platform-verify.yml": "ref"}
 PLAN = "Plan - site.yml in check mode; the report names tasks, never values"
 PLAN_GUARD = "A plan leaves the platform's tree and the instance unchanged"
 
@@ -280,6 +285,110 @@ class Callers(unittest.TestCase):
         self.assertEqual((inputs["start_images"]["default"], inputs["require_rules"]["default"]), (True, True))
 
 
+class AllowedRefs(unittest.TestCase):
+    """Review focus: a run from a ref the caller's allowed_refs does not list stops before any secret is read."""
+
+    MAIN = "refs/heads/main"
+    # An instance's init-secrets also runs from its preparation branches: the widest list a caller passes today.
+    WIDER = "refs/heads/main refs/heads/prepare/?* refs/heads/cutover/?* refs/heads/secrets/?*"
+    WIDER_ALLOWED = ("refs/heads/main", "refs/heads/prepare/webhooks-mcp", "refs/heads/cutover/commsgun", "refs/heads/secrets/sso-renew")
+    REFUSED = ("refs/heads/feature/x", "refs/heads/mainx", "refs/heads/main/x", "refs/tags/v1.0.0", "refs/pull/1/merge", "refs/heads/prepare",
+               "refs/heads/prepare/", "refs/heads/cutover", "refs/heads/secrets", "refs/heads/bump/x", "", "main", "refs/heads/Main",
+               " refs/heads/main", "refs/heads/main ", "refs/heads/main\n", "refs/heads/main\nrefs/heads/x", "xrefs/heads/main", "*",
+               "refs/heads/main refs/heads/prepare/?*", WIDER)
+
+    def test_every_workflow_that_reads_a_secret_takes_the_list_and_main_is_its_default(self):
+        self.assertEqual(sorted(GUARDED), [name for name in CALLED if reads_a_secret(name)])
+        self.assertEqual(sorted(set(CALLED) - set(GUARDED)), ["platform-check-instance.yml"])  # it runs on pull-request refs
+        for name in CALLED:
+            inputs = workflow(name)[True]["workflow_call"]["inputs"]
+            with self.subTest(called=name):
+                if name in GUARDED:
+                    given = dict(inputs["allowed_refs"])
+                    self.assertIsInstance(given.pop("description"), str)
+                    self.assertEqual(given, {"type": "string", "default": self.MAIN})
+                else:
+                    self.assertNotIn("allowed_refs", inputs)
+                    self.assertNotIn("allowed", (WF / name).read_text())
+
+    def test_the_first_job_checks_the_ref_reads_no_secret_and_every_other_job_needs_it(self):
+        for name, first in GUARDED.items():
+            doc = workflow(name)
+            jobs = doc["jobs"]
+            job = jobs[first]
+            with self.subTest(called=name):
+                self.assertEqual(list(jobs)[0], first)
+                self.assertFalse({"needs", "if", "environment", "uses", "continue-on-error"} & set(job))
+                self.assertEqual(job["permissions"], {"contents": "read"})
+                self.assertNotIn("secrets", yaml.safe_dump(job))
+                self.assertNotIn("secrets", yaml.safe_dump(doc.get("env", {})))
+                self.assertEqual(job["steps"][2], REF_GUARD)  # only the two checkouts, which change nothing, precede it
+                named = [s for j in jobs.values() for s in j["steps"] if "allowed" in yaml.safe_dump(s) or "github.ref }}" in yaml.safe_dump(s)]
+                self.assertEqual(named, [REF_GUARD])
+                if first == "ref":  # a job of its own, where no confirmation job came first
+                    self.assertEqual((len(job["steps"]), job["timeout-minutes"]), (3, 5))
+                for other_name, other in jobs.items():
+                    if other_name == first:
+                        continue
+                    needs = other.get("needs", [])
+                    self.assertIn(first, [needs] if isinstance(needs, str) else needs, other_name)
+                    self.assertNotIn("continue-on-error", other, other_name)
+                    condition = str(other.get("if", ""))
+                    if any(status in condition for status in ("always()", "cancelled()", "failure()")):  # it would run after a refusal
+                        self.assertEqual((name, other_name), ("platform-verify.yml", "tailnet"))
+                        self.assertEqual(condition, "${{ !cancelled() && needs.ref.result == 'success' && github.event_name == 'workflow_dispatch' }}")
+
+    def check(self, ref, allowed):
+        """The step's own script, started where the job's steps start: REF or ALLOWED_REFS is unset when None."""
+        given = {k: v for k, v in (("REF", ref), ("ALLOWED_REFS", allowed)) if v is not None}
+        return subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", REF_GUARD["run"]], cwd=ROOT, env=child_env(given),
+                              capture_output=True, text=True, check=False)
+
+    def refused(self, ref, allowed):
+        r = self.check(ref, allowed)
+        self.assertEqual((r.returncode, r.stdout, r.stderr), (1, "::error::this workflow runs only from a ref that allowed_refs lists "
+                                                                 f"({allowed or ''}), not '{ref or ''}'; nothing ran.\n", ""))
+
+    def passes(self, ref, allowed):
+        r = self.check(ref, allowed)
+        self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "", ""))
+
+    def test_the_default_allows_main_only(self):
+        for name in GUARDED:
+            default = workflow(name)[True]["workflow_call"]["inputs"]["allowed_refs"]["default"]
+            self.passes(self.MAIN, default)
+            for ref in (*self.REFUSED, *self.WIDER_ALLOWED[1:]):
+                with self.subTest(called=name, ref=ref):
+                    self.refused(ref, default)
+
+    def test_a_wider_list_allows_what_its_patterns_match_and_nothing_else(self):
+        for ref in self.WIDER_ALLOWED:
+            self.passes(ref, self.WIDER)
+        for ref in self.REFUSED:
+            with self.subTest(ref=ref):
+                self.refused(ref, self.WIDER)
+        for allowed in ("refs/heads/main|refs/heads/x", "refs/heads/main,refs/heads/x", "'refs/heads/main'", "refs/heads/main;"):
+            with self.subTest(allowed=allowed):  # one pattern each: nothing but spaces separates two
+                self.refused(self.MAIN, allowed)
+
+    def test_an_empty_ref_or_an_empty_list_never_passes(self):
+        for allowed in ("", " ", "\t\n", None):
+            for ref in (self.MAIN, "", None):
+                with self.subTest(allowed=allowed, ref=ref):
+                    self.refused(ref, allowed)
+        for allowed in ("*", "refs/heads/main *", "?*", "refs/*", self.WIDER):
+            for ref in ("", None):
+                with self.subTest(allowed=allowed, ref=ref):
+                    self.refused(ref, allowed)
+
+    def test_a_pattern_is_matched_against_the_ref_and_never_against_the_files_where_the_step_runs(self):
+        self.assertTrue(any(ROOT.glob("*")) and any(ROOT.glob("scripts/*")))
+        for ref, allowed in (("refs/heads/x", "*"), ("refs/heads/x", "r*"), ("scripts/x", "scripts/*"), ("refs/heads/x", "refs/heads/main refs/heads/?")):
+            with self.subTest(allowed=allowed):
+                self.passes(ref, allowed)
+        self.refused("refs/heads/xy", "refs/heads/main refs/heads/?")
+
+
 class Confirm(unittest.TestCase):
     """Review focus: a wrong or empty confirmation stops the run before any secret is used."""
 
@@ -291,11 +400,11 @@ class Confirm(unittest.TestCase):
         self.assertNotIn("needs", job)
         self.assertEqual(job["permissions"], {"contents": "read"})
         self.assertNotIn("secrets", yaml.safe_dump(job))
-        self.assertEqual([s.get("name", s.get("uses")) for s in job["steps"]], [CHECKOUT, CHECKOUT, CONFIRM])
+        self.assertEqual([s.get("name", s.get("uses")) for s in job["steps"]], [CHECKOUT, CHECKOUT, REF_GUARD["name"], CONFIRM])
         self.assertTrue(all(s["with"]["persist-credentials"] is False for s in job["steps"][:2]))
-        self.assertEqual(job["steps"][2]["env"], {"CONFIRM": "${{ inputs.confirm }}", "MODE": "${{ inputs.mode }}"})
-        self.assertNotIn("${{", job["steps"][2]["run"])
-        self.assertNotIn("if", job["steps"][2])
+        self.assertEqual(job["steps"][3]["env"], {"CONFIRM": "${{ inputs.confirm }}", "MODE": "${{ inputs.mode }}"})
+        self.assertNotIn("${{", job["steps"][3]["run"])
+        self.assertNotIn("if", job["steps"][3])
         for name, other in jobs.items():
             if name != "confirm":
                 self.assertIn(other["needs"], ("confirm", ["confirm"]), name)
@@ -306,7 +415,7 @@ class Confirm(unittest.TestCase):
         self.assertEqual((required["type"], required["required"]), ("string", True))
 
     def confirm(self, where, typed, mode="tailnet"):
-        script = workflow("platform-deploy.yml")["jobs"]["confirm"]["steps"][2]["run"]
+        script = workflow("platform-deploy.yml")["jobs"]["confirm"]["steps"][3]["run"]
         return subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", script], cwd=ROOT,
                               env=child_env({"PLATFORM_INSTANCE_DIR": str(where), "CONFIRM": typed, "MODE": mode}),
                               capture_output=True, text=True, check=False)
@@ -365,11 +474,11 @@ class NodeAdminConfirm(unittest.TestCase):
         self.assertNotIn("needs", job)
         self.assertEqual(job["permissions"], {"contents": "read"})
         self.assertNotIn("secrets", yaml.safe_dump(job))
-        self.assertEqual([s.get("name", s.get("uses")) for s in job["steps"]], [CHECKOUT, CHECKOUT, self.STEP])
-        self.assertEqual(job["steps"][2]["env"], {"ACTION": "${{ inputs.action }}", "DEVICE": "${{ inputs.device }}",
+        self.assertEqual([s.get("name", s.get("uses")) for s in job["steps"]], [CHECKOUT, CHECKOUT, REF_GUARD["name"], self.STEP])
+        self.assertEqual(job["steps"][3]["env"], {"ACTION": "${{ inputs.action }}", "DEVICE": "${{ inputs.device }}",
                                                   "CONFIRM": "${{ inputs.confirm }}"})
-        self.assertNotIn("${{", job["steps"][2]["run"])
-        self.assertNotIn("if", job["steps"][2])
+        self.assertNotIn("${{", job["steps"][3]["run"])
+        self.assertNotIn("if", job["steps"][3])
         self.assertEqual(jobs["run"]["needs"], "confirm")
         self.assertNotIn("if", jobs["run"])
         inputs = doc[True]["workflow_call"]["inputs"]  # optional: a caller that does not pass it keeps every other action
@@ -380,7 +489,7 @@ class NodeAdminConfirm(unittest.TestCase):
         self.assertEqual([*play["vars"]["_actions"], "diagnose-boot"], list(self.ACTIONS))
 
     def confirm(self, action, device="", typed=""):
-        script = workflow("platform-node-admin.yml")["jobs"]["confirm"]["steps"][2]["run"]
+        script = workflow("platform-node-admin.yml")["jobs"]["confirm"]["steps"][3]["run"]
         return subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", script], cwd=ROOT,
                               env=child_env({"ACTION": action, "DEVICE": device, "CONFIRM": typed}), capture_output=True, text=True, check=False)
 
@@ -477,9 +586,9 @@ class Verify(unittest.TestCase):
         doc = workflow("platform-verify.yml")
         text = (WF / "platform-verify.yml").read_text()
         self.assertEqual(doc["permissions"], {"contents": "read"})
-        self.assertEqual(list(doc["jobs"]), ["external", "tailnet"])
+        self.assertEqual(list(doc["jobs"]), ["ref", "external", "tailnet"])
         for name, job in doc["jobs"].items():
-            self.assertNotIn("permissions", job, name)
+            self.assertEqual(job.get("permissions", doc["permissions"]), {"contents": "read"}, name)
         self.assertEqual(set(re.findall(r"secrets\.(\w+)", text)), {"DIGITALOCEAN_READ_TOKEN", "DEPLOY_SSH_KEY", "SOPS_AGE_SSH_PRIVATE_KEY"})
         for banned in ("secrets[", "github.token", "GITHUB_TOKEN", "DIGITALOCEAN_TOKEN", "PUSH_TOKEN", "state_token", "x-access-token",
                        "push-rebase", "upload-artifact", "backup", "systemctl", "--tags", "edge_connect"):
@@ -517,7 +626,7 @@ class Verify(unittest.TestCase):
         self.assertEqual([f.name for f in sorted(WF.glob("*.yml")) if "backup-now" in f.read_text()], ["platform-backup-drill.yml"])
         doc = workflow("platform-backup-drill.yml")
         self.assertEqual(doc["permissions"], {"contents": "read"})
-        self.assertEqual(list(doc["jobs"]), ["drill"])
+        self.assertEqual(list(doc["jobs"]), ["ref", "drill"])
         job = doc["jobs"]["drill"]
         self.assertEqual(job["environment"], "${{ inputs.environment }}")
         self.assertNotIn("permissions", job)
@@ -705,6 +814,75 @@ class Pins(unittest.TestCase):
             r = subprocess.run([str(ROOT / "scripts/check-instance.sh"), str(copy)], cwd=ROOT, env=child_env(), capture_output=True, text=True, check=False)
             self.assertIn("PASS: callers: every workflow that calls the platform names one commit "
                           f"(2 caller(s) at o/platform@{SHA_A})", r.stdout)
+
+
+FAKE_GALAXY = """#!/usr/bin/env bash
+echo "$*" >> "$CALLS"
+case " $* " in
+  *" requirements-git.yml "*) [ "$GIT" = fail ] && exit 1
+    for pin in $GIT; do d="collections/ansible_collections/${pin%%=*}"; mkdir -p "$d"
+      printf '{"collection_info": {"version": "%s"}}' "${pin##*=}" > "$d/MANIFEST.json"; done ;;
+  *) [ "$GALAXY" = up ] ;;
+esac
+"""
+
+
+class CollectionsWithoutGalaxy(unittest.TestCase):
+    """scripts/install-collections.sh: Galaxy first; when it stays down, the same pins from git, checked against requirements.yml."""
+    PINS = {c["name"]: c["version"] for c in yaml.safe_load((ROOT / "requirements.yml").read_text())["collections"]}
+    DEPENDENCY = "community.library_inventory_filtering"  # no pin in requirements.yml: Galaxy resolves it
+
+    def run_install(self, galaxy, git):
+        """(rc, ansible-galaxy's calls, output) in a copy of the tree's three files with a fake ansible-galaxy on PATH."""
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d, "root")
+            (root / "scripts").mkdir(parents=True)
+            for name in ("requirements.yml", "requirements-git.yml", "scripts/install-collections.sh", "scripts/collections-installed.py"):
+                shutil.copy(ROOT / name, root / name)
+            fake = Path(d, "bin/ansible-galaxy")
+            fake.parent.mkdir()
+            fake.write_text(FAKE_GALAXY)
+            fake.chmod(0o755)
+            calls = Path(d, "calls")
+            calls.write_text("")
+            env = child_env({"CALLS": str(calls), "GALAXY": galaxy, "GIT": git, "GALAXY_RETRY_SECONDS": "0"})
+            env["PATH"] = f"{fake.parent}:{env['PATH']}"
+            r = subprocess.run(["bash", "scripts/install-collections.sh"], cwd=root, env=env, capture_output=True, text=True, check=False)
+            return r.returncode, calls.read_text().splitlines(), r.stdout + r.stderr
+
+    def pins(self, **other):
+        return " ".join(f"{n.replace('.', '/')}={v}" for n, v in {**self.PINS, **other}.items())
+
+    def test_the_git_file_names_every_pin_at_a_commit_and_only_the_one_dependency_besides(self):
+        text = (ROOT / "requirements-git.yml").read_text()
+        rows = re.findall(r"^  - name: https://github\.com/ansible-collections/([a-z_.]+)\.git\n    type: git\n"
+                          r"    version: [0-9a-f]{40}  # ([0-9.]+)$", text, re.M)
+        self.assertEqual(len(rows), len(yaml.safe_load(text)["collections"]))  # every entry has that shape
+        named = dict(rows)
+        self.assertRegex(named.pop(self.DEPENDENCY), r"^\d+\.\d+\.\d+$")
+        self.assertEqual(named, self.PINS)
+
+    def test_galaxy_answering_is_the_only_install(self):
+        rc, calls, said = self.run_install("up", "fail")
+        self.assertEqual((rc, calls), (0, ["collection install -r requirements.yml -p collections --clear-response-cache"]), said)
+
+    def test_galaxy_down_three_times_installs_the_pins_from_git_without_resolving_dependencies(self):
+        rc, calls, said = self.run_install("down", self.pins())
+        self.assertEqual(rc, 0, said)
+        self.assertEqual(calls, ["collection install -r requirements.yml -p collections --clear-response-cache"] * 3
+                         + ["collection install -r requirements-git.yml -p collections --no-deps --force"])
+        self.assertIn("::warning::ansible-galaxy could not reach Galaxy in 3 attempts", said)
+
+    def test_a_git_install_that_leaves_another_version_or_none_fails_and_names_it(self):
+        name = next(iter(self.PINS))
+        for git, holds in ((self.pins(**{name: "0.0.1"}), "0.0.1"),
+                           (self.pins().split(" ", 1)[1], "nothing"), ("fail", None)):
+            with self.subTest(holds=holds):
+                rc, calls, said = self.run_install("down", git)
+                self.assertEqual((rc, len(calls)), (1, 4), said)
+                self.assertIn("::error::the pinned collections could not be installed from Galaxy (3 attempts) or from git", said)
+                if holds:
+                    self.assertIn(f"::error::{name}: requirements.yml pins {self.PINS[name]}, collections/ holds {holds}", said)
 
 
 if __name__ == "__main__":
