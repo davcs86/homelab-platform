@@ -106,7 +106,7 @@ were first compiled on 2026-12-22 from the releases PyPI had on 2026-12-08, two 
 `.github/dependabot.yml` proposes weekly bumps, each at least 14 days after release (`cooldown`), for the GitHub
 Actions pins (`.github/workflows`, `.github/actions/setup`) and the controller packages (it edits a `.in` and runs
 pip-compile for its `.txt`, hashes included, or moves a dependency in a `.txt` alone). It does not cover what it cannot
-parse: the three pin files above (digests, checksums, apt versions), `requirements.yml` (Galaxy collections), the
+parse: the three pin files above (digests, checksums, apt versions), `requirements.yml` (Galaxy collections) and `requirements-git.yml` (the same pins by commit, read when Galaxy is down), the
 Caddy Dockerfile (its images arrive as build args from `versions.yml`) and the Jinja compose templates. Merge a
 Dependabot PR only after updating the matching row above in the same PR (`scripts/requirements-rows-test.py` fails it
 until a pin and its row agree); the tenant image digests stay with `bump-tenants` (rows in the instance's

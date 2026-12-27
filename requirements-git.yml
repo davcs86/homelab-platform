@@ -1,0 +1,22 @@
+---
+# install-collections.sh reads this only when Galaxy does not answer: requirements.yml's pins, each at its release commit.
+# Galaxy resolves the last one as a dependency of community.general and community.docker; here nothing resolves, so it is named.
+collections:
+  - name: https://github.com/ansible-collections/community.general.git
+    type: git
+    version: 049524674b13ad9782849c427266935c8ec61954  # 13.4.0
+  - name: https://github.com/ansible-collections/community.docker.git
+    type: git
+    version: 96c41f8afac51d3d5aa8238eea6adae320809ebf  # 5.3.0
+  - name: https://github.com/ansible-collections/ansible.posix.git
+    type: git
+    version: e98d9a0756458be1ac710988498000973889075c  # 2.2.2
+  - name: https://github.com/ansible-collections/community.sops.git
+    type: git
+    version: 67c095cf6b572549e12d2add02359a93f8c98608  # 2.4.0
+  - name: https://github.com/ansible-collections/community.crypto.git
+    type: git
+    version: 12e83e331eed82f4dde04429edc60fbe8c237c14  # 3.4.0
+  - name: https://github.com/ansible-collections/community.library_inventory_filtering.git
+    type: git
+    version: 5f70dd8678885157cb186e8b64382a30cab3e12f  # 1.1.5

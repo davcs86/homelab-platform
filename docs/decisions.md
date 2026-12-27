@@ -925,6 +925,14 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
   platform is at the root in its own CI and in `platform/` for a caller. The `setup` action therefore resolves its
   repository's root in a first shell step (`cd "$GITHUB_ACTION_PATH/../../.."`, then `$PWD`) and hands that to both;
   the collections' key is `requirements.yml`'s hash from the same step. A warm cache skips Galaxy entirely.
+- **Galaxy can be down for a day, and a job without a warm collections cache cannot run.** `galaxy.ansible.com` answered
+  503 from 2026-12-26 16:25 UTC into the next day (maintenance, no estimate). `scripts/install-collections.sh` therefore
+  falls back, after its three Galaxy attempts, to `requirements-git.yml`: the same versions at their release commits in
+  the collections' GitHub repositories, installed with `--no-deps` because dependency resolution asks Galaxy.
+  `scripts/collections-installed.py` then fails the install unless `collections/` holds every `requirements.yml` pin at
+  that version. A collection bump changes both files (`callers-test.py` fails until they agree), and a new
+  dependency of a collection must be added to `requirements-git.yml` by hand. A git build is not Galaxy's tarball byte
+  for byte, and the cache keeps whichever was installed under the one key.
 - **`no_log` does not keep a templating error out of the log.** A value that fails to resolve inside a `no_log` task (a secret
   key the SOPS file does not hold) censors the result, but Ansible's `[ERROR]` trace still quotes the inventory lines
   around the expression, so a recipient written beside a key lands in the public deploy log. `roles/usage_report` first

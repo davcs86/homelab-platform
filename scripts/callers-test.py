@@ -816,5 +816,74 @@ class Pins(unittest.TestCase):
                           f"(2 caller(s) at o/platform@{SHA_A})", r.stdout)
 
 
+FAKE_GALAXY = """#!/usr/bin/env bash
+echo "$*" >> "$CALLS"
+case " $* " in
+  *" requirements-git.yml "*) [ "$GIT" = fail ] && exit 1
+    for pin in $GIT; do d="collections/ansible_collections/${pin%%=*}"; mkdir -p "$d"
+      printf '{"collection_info": {"version": "%s"}}' "${pin##*=}" > "$d/MANIFEST.json"; done ;;
+  *) [ "$GALAXY" = up ] ;;
+esac
+"""
+
+
+class CollectionsWithoutGalaxy(unittest.TestCase):
+    """scripts/install-collections.sh: Galaxy first; when it stays down, the same pins from git, checked against requirements.yml."""
+    PINS = {c["name"]: c["version"] for c in yaml.safe_load((ROOT / "requirements.yml").read_text())["collections"]}
+    DEPENDENCY = "community.library_inventory_filtering"  # no pin in requirements.yml: Galaxy resolves it
+
+    def run_install(self, galaxy, git):
+        """(rc, ansible-galaxy's calls, output) in a copy of the tree's three files with a fake ansible-galaxy on PATH."""
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d, "root")
+            (root / "scripts").mkdir(parents=True)
+            for name in ("requirements.yml", "requirements-git.yml", "scripts/install-collections.sh", "scripts/collections-installed.py"):
+                shutil.copy(ROOT / name, root / name)
+            fake = Path(d, "bin/ansible-galaxy")
+            fake.parent.mkdir()
+            fake.write_text(FAKE_GALAXY)
+            fake.chmod(0o755)
+            calls = Path(d, "calls")
+            calls.write_text("")
+            env = child_env({"CALLS": str(calls), "GALAXY": galaxy, "GIT": git, "GALAXY_RETRY_SECONDS": "0"})
+            env["PATH"] = f"{fake.parent}:{env['PATH']}"
+            r = subprocess.run(["bash", "scripts/install-collections.sh"], cwd=root, env=env, capture_output=True, text=True, check=False)
+            return r.returncode, calls.read_text().splitlines(), r.stdout + r.stderr
+
+    def pins(self, **other):
+        return " ".join(f"{n.replace('.', '/')}={v}" for n, v in {**self.PINS, **other}.items())
+
+    def test_the_git_file_names_every_pin_at_a_commit_and_only_the_one_dependency_besides(self):
+        text = (ROOT / "requirements-git.yml").read_text()
+        rows = re.findall(r"^  - name: https://github\.com/ansible-collections/([a-z_.]+)\.git\n    type: git\n"
+                          r"    version: [0-9a-f]{40}  # ([0-9.]+)$", text, re.M)
+        self.assertEqual(len(rows), len(yaml.safe_load(text)["collections"]))  # every entry has that shape
+        named = dict(rows)
+        self.assertRegex(named.pop(self.DEPENDENCY), r"^\d+\.\d+\.\d+$")
+        self.assertEqual(named, self.PINS)
+
+    def test_galaxy_answering_is_the_only_install(self):
+        rc, calls, said = self.run_install("up", "fail")
+        self.assertEqual((rc, calls), (0, ["collection install -r requirements.yml -p collections --clear-response-cache"]), said)
+
+    def test_galaxy_down_three_times_installs_the_pins_from_git_without_resolving_dependencies(self):
+        rc, calls, said = self.run_install("down", self.pins())
+        self.assertEqual(rc, 0, said)
+        self.assertEqual(calls, ["collection install -r requirements.yml -p collections --clear-response-cache"] * 3
+                         + ["collection install -r requirements-git.yml -p collections --no-deps --force"])
+        self.assertIn("::warning::ansible-galaxy could not reach Galaxy in 3 attempts", said)
+
+    def test_a_git_install_that_leaves_another_version_or_none_fails_and_names_it(self):
+        name = next(iter(self.PINS))
+        for git, holds in ((self.pins(**{name: "0.0.1"}), "0.0.1"),
+                           (self.pins().split(" ", 1)[1], "nothing"), ("fail", None)):
+            with self.subTest(holds=holds):
+                rc, calls, said = self.run_install("down", git)
+                self.assertEqual((rc, len(calls)), (1, 4), said)
+                self.assertIn("::error::the pinned collections could not be installed from Galaxy (3 attempts) or from git", said)
+                if holds:
+                    self.assertIn(f"::error::{name}: requirements.yml pins {self.PINS[name]}, collections/ holds {holds}", said)
+
+
 if __name__ == "__main__":
     unittest.main()
