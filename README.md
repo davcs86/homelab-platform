@@ -3,15 +3,15 @@
 Self-hosted [headscale](https://github.com/juanfont/headscale) control plane, embedded DERP/STUN relay, and the only
 public entry point into a homelab behind CGNAT. Everything is Ansible, run from GitHub Actions; secrets are SOPS.
 
-**[How this is built](docs/how-this-is-built.md)**: how one person runs this with AI agents, the decisions behind it, and two
-times it went wrong.
+**[How this is built](docs/how-this-is-built.md)**: one engineer runs this with AI agents. This repository is the standard
+environment every app runs in, and the tenant kit is the harness: the guides and checks agents work within.
 
 | Repository | What it is |
 |---|---|
 | `homelab-platform` (this one) | The public entry point, and the tenants that run on it |
 | [`homelab-proxmox`](../../../homelab-proxmox) | The home side: Proxmox nodes, the DB host, app VMs |
 | [`homelab-platform-config`](../../../homelab-platform-config) | The template to start your own instance from |
-| [`homelab-tenant-kit`](../../../homelab-tenant-kit) | The shared libraries and generator the tenants are built with |
+| [`homelab-tenant-kit`](../../../homelab-tenant-kit) | The harness the tenants are built with: guides and checks for agents, shared libraries, a generator |
 
 ```mermaid
 flowchart LR
