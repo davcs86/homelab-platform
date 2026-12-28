@@ -163,6 +163,7 @@ screenshots in the guides show the real apps with invented data.
 | [commsgun](../../../../commsgun) | Sends email and SMS for the other apps, within each provider's limits | yes | [wiki](../../../../commsgun/wiki) |
 | [happybabytracker](../../../../happybabytracker) | A family's record of a baby's day, growth and vaccines | yes | [wiki](../../../../happybabytracker/wiki) |
 | [trackstand](../../../../trackstand) | Records bike rides, also without a connection, and shares them live | yes | [wiki](../../../../trackstand/wiki) |
+| [glpbuddy](../../../../glpbuddy) | Keeps doses, weight and side effects of a GLP-1 treatment, which the app's administrators can't read | yes | [wiki](../../../../glpbuddy/wiki) |
 | [webhooks-mcp](../../../../webhooks-mcp) | Lets an AI assistant wait for and read webhooks | yes, without a dashboard | [wiki](../../../../webhooks-mcp/wiki) |
 | [printqueue](../../../../printqueue) | Printers and their queues, from any device | no | [wiki](../../../../printqueue/wiki) |
 
