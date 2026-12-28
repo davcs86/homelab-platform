@@ -3,6 +3,16 @@
 Self-hosted [headscale](https://github.com/juanfont/headscale) control plane, embedded DERP/STUN relay, and the only
 public entry point into a homelab behind CGNAT. Everything is Ansible, run from GitHub Actions; secrets are SOPS.
 
+**[How this is built](docs/how-this-is-built.md)**: one engineer runs this with AI agents. This repository is the standard
+environment every app runs in, and the tenant kit is the harness: the guides and checks agents work within.
+
+| Repository | What it is |
+|---|---|
+| `homelab-platform` (this one) | The public entry point, and the tenants that run on it |
+| [`homelab-proxmox`](../../../homelab-proxmox) | The home side: Proxmox nodes, the DB host, app VMs |
+| [`homelab-platform-config`](../../../homelab-platform-config) | The template to start your own instance from |
+| [`homelab-tenant-kit`](../../../homelab-tenant-kit) | The harness the tenants are built with: guides and checks for agents, shared libraries, a generator |
+
 ```mermaid
 flowchart LR
   subgraph internet["internet"]
@@ -29,6 +39,7 @@ flowchart LR
       wmcp["webhooks-mcp<br/>MCP :9100, ingest :9101"]
       commsgun["commsgun<br/>API :9200, dashboard :9202"]
       happybaby["happybabytracker<br/>UI :9212, API (unpublished)"]
+      more["trackstand, printqueue, …"]
     end
     authelia["Authelia (SSO portal)<br/>:9091"]
     lldap["lldap: people, passwords<br/>UI :17170, LDAP (unpublished)"]
@@ -85,7 +96,7 @@ Each zone holds one kind of name: `*.ts.<domain>` is machines only (named by hea
 (status, ntfy, commsgun's enqueue API `comms`, the webhooks ingest, lldap's admin UI, the Beszel agents' `monitor`) and `<service>.public.<domain>` an internet service (the apps, webhooks-mcp, the SSO portal `auth`, the commsgun dashboard, happybabytracker, the Beszel hub `monitor`), both served by the edge's Caddy wherever the service runs. A new portal under either zone needs no DNS or token registration; see [`docs/runbooks/onboard-service.md`](docs/runbooks/onboard-service.md) § 4.
 
 The edge runs a **core** Compose project (headscale, Caddy, Gatus, ntfy, lldap, Authelia, Beszel; `/opt/edge/compose.yml`) and
-one project per **tenant**, a service that runs on the edge (webhooks-mcp, commsgun, happybabytracker; under
+one project per **tenant**, a service that runs on the edge (webhooks-mcp, commsgun, happybabytracker, trackstand and others; under
 `/opt/edge/tenants/<name>/`). A tenant is a manifest plus an `edge_tenants` registry entry, which `scripts/tenant_model.py`
 validates and turns into its project and its share of the core's Caddy, Gatus, Authelia, DNS and backup configuration;
 a tenant that fails to start leaves the core and the other tenants running.
@@ -105,7 +116,7 @@ a tenant that fails to start leaves the core and the other tenants running.
 | `playbooks/diag-boot.yml` | read-only boot and container diagnosis after a reboot (node-admin → `diagnose-boot`) |
 | `roles/beszel_agent/` | the Beszel agent on a machine: pinned binary, systemd unit, push or pull (`docs/runbooks/monitoring.md`) |
 | `roles/usage_report/` | the weekly usage email, where the instance sets `usage_report` (`docs/runbooks/monitoring.md` § Usage report) |
-| `scripts/` | `check-instance.sh` (validates an instance, the owner's in its own repository's CI, without comparing its values with a literal); offline tests, run on `examples/instance` (`PLATFORM_INSTANCE_DIR=examples/instance`; `policy-test.sh`, `caddy-routing-test.sh`, `authelia-config-test.py`, `sso-sync-test.py`, `sso-stack-test.py`, `tenant-manifest-test.py`, `tenant-stack-test.py`, `check-mode-test.py`, `plan-report-test.py`; the one exception, `owner-instance-test.py` (SSO P5 through the commsgun images; happybabytracker's first start after its CLI step), runs on `instance/` until the owner keeps, retires or generalises it), `tenant_model.py` (the tenant model), `plan-report.py` (a plan's changed tasks, against `plan-allow.txt`), `stun-probe.py`, `tls-check.py`, `runner-tailnet.sh`, `init_secrets.py`, `sso_sync.py` (lldap ensure and `sub` reconcile, run by the deploy) |
+| `scripts/` | `check-instance.sh` (validates an instance, the owner's in its own repository's CI, without comparing its values with a literal); offline tests, run on `examples/instance` (`PLATFORM_INSTANCE_DIR=examples/instance`; `policy-test.sh`, `caddy-routing-test.sh`, `authelia-config-test.py`, `sso-sync-test.py`, `sso-stack-test.py`, `tenant-manifest-test.py`, `tenant-stack-test.py`, `check-mode-test.py`, `plan-report-test.py`), `tenant_model.py` (the tenant model), `plan-report.py` (a plan's changed tasks, against `plan-allow.txt`), `stun-probe.py`, `tls-check.py`, `runner-tailnet.sh`, `init_secrets.py`, `sso_sync.py` (lldap ensure and `sub` reconcile, run by the deploy) |
 | `instance/tenants/<name>/manifest.yml` | what each tenant is and needs (shape: `schemas/tenant-manifest.schema.json`) |
 | `roles/tenant/`, `filter_plugins/tenant.py` | each tenant's Compose project; the filters through which Ansible reads the model |
 | `instance/policy/policy.hujson` | headscale grants + `tests` (tests run in CI only; see `docs/decisions.md`) |
@@ -116,7 +127,7 @@ a tenant that fails to start leaves the core and the other tenants running.
 | `instance/tenants/registry.yml` | the tenant registry and core links (shape: `schemas/tenant-registry.schema.json`) |
 | `versions.yml` | core pins (rationale in `docs/versions.md`); the home side's are in homelab-proxmox's `pins.yml` |
 | `instance/secrets/` | SOPS files only (`instance/secrets/README.md`) |
-| `.github/workflows/` | `ci`; the reusable `platform-deploy`, `platform-verify`, `platform-backup-drill`, `platform-init-secrets`, `platform-node-admin`, `platform-bump-tenants`, `platform-check-instance`, and the home side's `home-db-host`, `home-app-host`, which hold every step. A config repository's callers hold only triggers and calls: one each, and in `deploy` a second that runs verify after a `tailnet` deploy (`docs/decisions.md`). |
+| `.github/workflows/` | `ci`; the reusable `platform-deploy`, `platform-verify`, `platform-backup-drill`, `platform-init-secrets`, `platform-node-admin`, `platform-bump-tenants`, `platform-bump-platform`, `platform-check-instance`, which hold every step; `release`. The home side's are in homelab-proxmox. A config repository's callers hold only triggers and calls: one each, and in `deploy` a second that runs verify after a `tailnet` deploy (`docs/decisions.md`). |
 
 ## Rebuild from scratch
 
@@ -162,7 +173,7 @@ other refs (`docs/decisions.md`). **deploy** also asks for `confirm`: type the e
    behind, and a `tailnet` deploy runs it as its second job. **Actions → backup-drill** runs the backup job now: archive,
    push, restore drill.
    Every target comes from the instance (`scripts/verify-external.py`); an offline app fails Gatus, not verify.
-8. **Home side**: see [`docs/runbooks/home-side.md`](docs/runbooks/home-side.md).
+8. **Home side**: see homelab-proxmox's [`home-side.md`](../../../homelab-proxmox/blob/main/docs/runbooks/home-side.md).
 
 Rebuilding onto a new droplet: delete the old droplet in DO, run `provision` (re-attaches the same reserved IP, so no
 DNS change), delete the `edge-01` line from `known_hosts`, replace the deSEC token (the new droplet has new
@@ -174,24 +185,26 @@ the portal: a login before the restore mints a new `sub`, which the next deploy'
 
 ## Documentation
 
+Paths under `instance/` are in your own instance's repository, not here.
+
 | Need | Read |
 |---|---|
 | Add, tag or revoke a device; CI pre-auth keys | [`docs/runbooks/tailnet-devices.md`](docs/runbooks/tailnet-devices.md) |
 | Rotate the deSEC ACME token; let it issue for a new public hostname | [`docs/runbooks/acme-token.md`](docs/runbooks/acme-token.md) |
 | Restore headscale or an app's database (happybabytracker, Authelia, lldap, commsgun); break glass; stack down after reboot | [`docs/runbooks/recovery.md`](docs/runbooks/recovery.md) |
 | Set up alerts (email + phone) | [`docs/runbooks/alerts.md`](docs/runbooks/alerts.md) |
-| Backup host, Proxmox, app VM, DB host | [`docs/runbooks/home-side.md`](docs/runbooks/home-side.md) |
-| Build or change the DB host (PostgreSQL, TimescaleDB, PgBouncer, pgBackRest) | [`docs/runbooks/db-host.md`](docs/runbooks/db-host.md) |
+| Backup host, Proxmox, app VM, DB host | homelab-proxmox: [`home-side.md`](../../../homelab-proxmox/blob/main/docs/runbooks/home-side.md) |
+| Build or change the DB host (PostgreSQL, TimescaleDB, PgBouncer, pgBackRest) | homelab-proxmox: [`db-host.md`](../../../homelab-proxmox/blob/main/docs/runbooks/db-host.md) |
 | Add a workload (tag, grants, shared Postgres, staging route); add, retire or roll back an edge tenant | [`docs/runbooks/onboard-service.md`](docs/runbooks/onboard-service.md) |
-| Deploy, configure or operate commsgun (email/SMS hub) | [`instance/docs/runbooks/commsgun.md`](instance/docs/runbooks/commsgun.md) |
-| Deploy, configure or operate happybabytracker (family tracker): admin, parents, rotation, restore | [`instance/docs/runbooks/happybabytracker.md`](instance/docs/runbooks/happybabytracker.md) |
-| SSO (Authelia, lldap): people, groups, linking app accounts, edge operations (all apps on SSO except xstockstrat prod, deferred) | [`instance/docs/runbooks/sso.md`](instance/docs/runbooks/sso.md) |
-| Deploy a Compose app to the homelab | [`docs/runbooks/deploy-compose-app.md`](docs/runbooks/deploy-compose-app.md) |
+| Deploy, configure or operate commsgun (email/SMS hub) | `instance/docs/runbooks/commsgun.md` |
+| Deploy, configure or operate happybabytracker (family tracker): admin, parents, rotation, restore | `instance/docs/runbooks/happybabytracker.md` |
+| SSO (Authelia, lldap): people, groups, linking app accounts, edge operations (all apps on SSO except xstockstrat prod, deferred) | `instance/docs/runbooks/sso.md` |
+| Deploy a Compose app to the homelab | homelab-proxmox: [`deploy-compose-app.md`](../../../homelab-proxmox/blob/main/docs/runbooks/deploy-compose-app.md) |
 | A workflow fails to push to `main` (GH013); the commit-back token | [`docs/runbooks/github-push-token.md`](docs/runbooks/github-push-token.md) |
-| Grants and tags (test with `scripts/check-instance.sh instance`) | [`instance/policy/policy.hujson`](instance/policy/policy.hujson) |
-| Public routes and limits (test with `scripts/caddy-routing-test.sh` on the example; `scripts/check-instance.sh instance` validates the owner's) | [`roles/stack/templates/Caddyfile.j2`](roles/stack/templates/Caddyfile.j2); a tenant's: its `instance/tenants/<name>/manifest.yml` and [`instance/tenants/registry.yml`](instance/tenants/registry.yml) |
-| What each secret file holds | [`instance/secrets/README.md`](instance/secrets/README.md) |
-| Set up Proxmox by hand (interactive script) | [`docs/runbooks/proxmox-setup.md`](docs/runbooks/proxmox-setup.md) |
+| Grants and tags (test with `scripts/check-instance.sh instance`) | `instance/policy/policy.hujson` |
+| Public routes and limits (test with `scripts/caddy-routing-test.sh` on the example; `scripts/check-instance.sh instance` validates the owner's) | [`roles/stack/templates/Caddyfile.j2`](roles/stack/templates/Caddyfile.j2); a tenant's: its `instance/tenants/<name>/manifest.yml` and `instance/tenants/registry.yml` |
+| What each secret file holds | `instance/secrets/README.md` |
+| Set up, operate or upgrade a Proxmox node | homelab-proxmox: [`proxmox-nodes.md`](../../../homelab-proxmox/blob/main/docs/runbooks/proxmox-nodes.md) |
 | Every pinned version and why | [`docs/versions.md`](docs/versions.md) |
 | Design decisions and traps already hit | [`docs/decisions.md`](docs/decisions.md) |
 | Working rules for AI agents in this repo | [`CLAUDE.md`](CLAUDE.md) |
