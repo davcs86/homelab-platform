@@ -5,7 +5,7 @@ Pins live in three files, each line read by its shape, not by a YAML parser (EDG
 | Component | Pin | Why this one |
 |---|---|---|
 | Ubuntu | 26.04 LTS (`ubuntu-26-04-x64`) | your choice; Docker, Tailscale and PGDG all publish `resolute` packages |
-| Droplet | `s-1vcpu-2gb-amd`, sfo3 | 2 GB RAM headroom, 50 GB disk (30 GB budget incl. ~15 GB pgBackRest); sfo3 is closest to Hayward |
+| Droplet | `s-1vcpu-2gb-amd`, sfo3 | 2 GB RAM headroom, 50 GB disk (30 GB budget incl. ~15 GB pgBackRest); sfo3 is the closest region |
 | headscale | v0.29.8 (`headscale_image`, tag + digest) | raised on 2026-12-08 over the two-week rule (released 2026-11-26), by the owner's decision: before 0.29.8 headscale sent each node its own capability version for every peer, so a Tailscale ≥ 1.106 client picked a WireGuard handshake its 1.98/1.104 peers do not speak and never connected (disco pings still passed) ([#3724](https://github.com/juanfont/headscale/pull/3724)); the owner's Android phone on 1.106.4 hit this. Also brings the 0.29.6/0.29.7 security releases. No DB migration and no CLI change since 0.29.4, so a rollback is the old tag. The image is the only pin: a separate `headscale_version` was read by nothing and could drift from the tag, so it was removed (2026-11-15) |
 | tailscale (edge + runners) | 1.98.10 | newest client inside headscale 0.29.8's generated capability table (≤1.98); 0.29.8 rejects < 1.80 |
 | Caddy | 2.11.9 (runtime and builder, tag + digest) | raised on 2026-11-22 over the two-week rule: 2.11.6's runtime image carried a critical `brotli-libs` CVE-2026-111497 and Go stdlib / `x/net` HIGH findings (Trivy scan of the pinned digests); 2.11.9 clears the critical and leaves 2 HIGH (`go-jose` v3 has no upstream fix, `x/net` 0.60) |
