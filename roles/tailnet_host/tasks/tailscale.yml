@@ -4,6 +4,7 @@
     url: "https://pkgs.tailscale.com/stable/debian/{{ ansible_facts.distribution_release }}.noarmor.gpg"
     dest: /usr/share/keyrings/tailscale-archive-keyring.gpg
     mode: "0644"
+    checksum: "sha256:{{ tailscale_apt_key_sha256 }}"
 
 - name: Tailscale apt source
   ansible.builtin.copy:

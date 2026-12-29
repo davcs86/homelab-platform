@@ -38,6 +38,8 @@ docker_packages_debian13:
 tailscale_package_version: "1.98.10"
 # Runner-side static build of the same version (deploy/verify workflows).
 tailscale_tgz_amd64_sha256: 52490ce0832b245857e2afef7426d6ae5a4b49fb391412833cc95729bd23f7de
+# Tailscale apt signing key, the same file for every Debian and Ubuntu release; a match on the keyring file skips the download.
+tailscale_apt_key_sha256: 3e03dacf222698c60b8e2f990b809ca1b3e104de127767864284e6c228f1fb39
 
 # Must equal the pgBackRest version on the database host.
 pgbackrest_package_version: "2.59.2-1.pgdg26.04+1"
