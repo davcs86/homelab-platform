@@ -96,12 +96,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+      - uses: ./.github/actions/setup
         with:
-          python-version: "3.13"
-      - run: pip install --require-hashes -r requirements-dev.txt
-      - uses: ./.github/actions/instance
-      - run: scripts/install-collections.sh
+          requirements: dev
       - name: ci.yml's jobs - every test script named or excepted, linters and suites apart, the gate waits for every job
         run: python3 scripts/ci-jobs-test.py
       - name: One instance directory, resolved alike by Python, shell and Ansible; no other file spells a path into it
