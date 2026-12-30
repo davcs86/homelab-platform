@@ -44,7 +44,8 @@ def findings(path):
         doc = json.loads(path.read_text())
         if doc["SchemaVersion"] != 2 or not doc["Results"]:
             return None
-        rows = {tuple(str(v.get(f) or "") if f == "FixedVersion" else str(v[f]) for f in FIELDS)
+        rows = {(*(str(v.get(f) or "") if f == "FixedVersion" else str(v[f]) for f in FIELDS),
+                 str((v.get("PkgIdentifier") or {}).get("PURL") or "").partition("?")[0])
                 for result in doc["Results"] for v in result.get("Vulnerabilities") or []}
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return None
@@ -77,7 +78,7 @@ def report(directory, gate):
             continue
         lines += ["", f"### {name}: {len(rows)} finding(s)"]
         if rows:
-            lines += ["", "| CVE | Package | Installed | Fixed | Severity |", "|---|---|---|---|---|"]
+            lines += ["", "| CVE | Package | Installed | Fixed | Severity | Package URL |", "|---|---|---|---|---|---|"]
             lines += ["| " + " | ".join(cell(v) for v in row) + " |" for row in rows]
     return "\n".join(lines) + "\n", 1 if missing or not names or (gate and total) else 0
 

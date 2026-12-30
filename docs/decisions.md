@@ -454,6 +454,15 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
   secrets, so it never enters a repository: Terraform runs on the PVE host and keeps the state on its local disk, where
   the local backend's file lock holds (not over SSHFS, where it does not reach the server).
 
+- **Images are scanned with Trivy, not dep-scan** (owner, 2026-12-30; measured that day on the pinned images). dep-scan
+  7.0.0 inventories the Go standard library of a binary without a package identifier, so it matches no advisory against
+  it, and it reported none of the open advisories for `golang.org/x/net` 0.60.0; on the Caddy runtime, headscale and Gatus
+  images it had no critical or high finding that Trivy 0.77.0 lacked. Go standard library and `x/net` findings are what
+  raised Caddy, Gatus and ntfy on 2026-11-22 and why `caddy_go_toolchain` exists. dep-scan also needs a 4 GB image and
+  a 26 GB database on disk for an image target (its per-type shards are ignored there, the two-year flavor is 20 GB)
+  against a runner's 14 GB; Trivy's are 0.3 GB and 1.9 GB. dep-scan's strength, reachability, does not apply to an image.
+  The scan runs daily from the instance, not here: the instance pins the tenants, and it scans the release it runs.
+
 ## Known traps
 
 - **sops finds `.sops.yaml` by walking up from its working directory, not from the file.** With `.sops.yaml` in
@@ -938,3 +947,7 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
   around the expression, so a recipient written beside a key lands in the public deploy log. `roles/usage_report` first
   asserts each value it writes `is defined`, which fails naming only the key, and reads no other key;
   `scripts/edge-usage-test.py` reproduces both.
+- **Trivy exits 1 both for a finding (`--exit-code 1`) and for a scan that could not run.** A gate on its exit code
+  cannot tell "vulnerable" from "not scanned", and a clean report of an image in which it found no package looks like a
+  pass. `scripts/image-scan.sh` never passes `--exit-code`; `scripts/image_scan.py` decides from the JSON reports, and an
+  image without a report that names at least one package set fails the run whatever the gate says.

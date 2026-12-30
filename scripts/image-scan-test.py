@@ -168,6 +168,17 @@ class Report(unittest.TestCase):
                     Path(d, "names").write_text(names)
                 self.assertEqual(image_scan.report(Path(d), False)[1], 1)
 
+    def test_a_row_ends_with_the_package_url_an_accepted_entry_names(self):
+        """Without its qualifiers, which Trivy's ignore file does not need; a finding that has none is still listed."""
+        with_url = dict(finding("CVE-1", "HIGH"), PkgIdentifier={"PURL": "pkg:deb/debian/openssl@3.0.1?arch=amd64&distro=debian-13"})
+        with tempfile.TemporaryDirectory() as d:
+            reports(d, edge=trivy(with_url, dict(finding("CVE-2", "HIGH"), PkgIdentifier={}), finding("CVE-3", "HIGH")))
+            text, _ = image_scan.report(Path(d), False)
+        self.assertIn("| CVE | Package | Installed | Fixed | Severity | Package URL |", text)
+        self.assertIn("| CVE-1 | openssl | 3.0.1 | 3.0.2 | HIGH | pkg:deb/debian/openssl@3.0.1 |", text)
+        for cve in ("CVE-2", "CVE-3"):
+            self.assertIn(f"| {cve} | openssl | 3.0.1 | 3.0.2 | HIGH |  |", text)
+
     def test_a_cell_cannot_break_the_table(self):
         with tempfile.TemporaryDirectory() as d:
             reports(d, edge=trivy(finding("CVE-1", "HIGH", "a|b", "1\n2")))
