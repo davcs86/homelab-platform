@@ -60,7 +60,8 @@ SHELL = {"PLATFORM_INSTANCE_DIR": instance.instance_dir, "EDGE_INVENTORY_DIR": i
          "ANSIBLE_INVENTORY": instance.inventory_file, "EDGE_VARS_DIR": instance.vars_dir, "EDGE_SECRETS_DIR": instance.secrets_dir,
          "EDGE_SOPS_CONFIG": instance.sops_config,
          "EDGE_TENANTS_DIR": instance.tenants_dir, "EDGE_POLICY_FILE": instance.policy_file, "EDGE_CORE_VERSIONS": instance.core_versions,
-         "EDGE_TENANT_VERSIONS": instance.tenant_versions, "EDGE_TENANT_VERSIONS_DOC": instance.tenant_versions_doc}
+         "EDGE_TENANT_VERSIONS": instance.tenant_versions, "EDGE_TENANT_VERSIONS_DOC": instance.tenant_versions_doc,
+         "EDGE_SCAN_ACCEPTED": instance.scan_accepted}
 ANSIBLE = {"instance_dir": instance.instance_dir, "instance_inventory_dir": instance.inventory_dir, "instance_vars_dir": instance.vars_dir,
            "instance_secrets_dir": instance.secrets_dir, "instance_tenants_dir": instance.tenants_dir,
            "instance_policy_file": instance.policy_file}

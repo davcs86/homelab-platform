@@ -97,6 +97,20 @@ class Docker(unittest.TestCase):
                 first_use = next(i for i, s in enumerate(steps) if "edge-caddy:ci" in s.get("run", "") or "-test.py" in s.get("run", ""))
                 self.assertLess(steps.index(load), first_use)
 
+    def test_the_image_scan_job_scans_the_built_caddy_and_the_core_pins_and_never_gates(self):
+        """The scripts of platform-scan-images.yml, run here before a release carries them; a new CVE fails no pull request."""
+        job = JOBS["image-scan"]
+        self.assertEqual(job["needs"], ["verdict", "caddy-image"])
+        (download,) = [s for s in job["steps"] if str(s.get("uses", "")).startswith("actions/download-artifact@")]
+        self.assertEqual(download["with"], {"name": "edge-caddy", "path": "${{ runner.temp }}"})
+        self.assertEqual(job["steps"][-1]["run"].splitlines(), [
+            'python3 scripts/image_scan.py targets --core > "$RUNNER_TEMP/targets"',
+            'scripts/image-scan.sh "$RUNNER_TEMP/image-scan" "caddy=$RUNNER_TEMP/edge-caddy.tar" < "$RUNNER_TEMP/targets"',
+            'python3 scripts/image_scan.py report "$RUNNER_TEMP/image-scan/reports" --gate false >> "$GITHUB_STEP_SUMMARY"'])
+        self.assertLess(job["steps"].index(download), len(job["steps"]) - 1)
+        self.assertEqual([j for j in JOBS if "image-scan.sh" in runs(j)], ["image-scan"])
+        self.assertIn("image-scan-test.py", TEST.findall(runs("unit")))
+
     def test_the_core_start_test_is_told_the_image_is_loaded(self):
         (step,) = [s for s in JOBS["tenant-stack"]["steps"] if "tenant-stack-test.py" in s.get("run", "")]
         self.assertEqual(step["env"], {"TENANT_STACK_TEST_REQUIRE_DOCKER": "1", "TENANT_STACK_TEST_CADDY_LOADED": "1"})

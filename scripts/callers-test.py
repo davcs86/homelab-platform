@@ -240,7 +240,8 @@ class Callers(unittest.TestCase):
         self.assertEqual((r.returncode, r.stdout), (0, "1 caller(s) at this repository@${{ github.sha }}\n"), r.stderr)
 
     def test_reusable_workflows_run_at_the_commit_their_caller_pins(self):
-        self.assertEqual(CALLED, [f"platform-{n}.yml" for n in ("backup-drill", "bump-platform", "bump-tenants", "check-instance", "deploy", "init-secrets", "node-admin", "verify")])
+        self.assertEqual(CALLED, [f"platform-{n}.yml" for n in ("backup-drill", "bump-platform", "bump-tenants", "check-instance", "deploy", "init-secrets", "node-admin", "scan-images",
+                                                               "verify")])
         for name in CALLED:
             doc = workflow(name)
             with self.subTest(called=name):
@@ -284,6 +285,32 @@ class Callers(unittest.TestCase):
         inputs = check[True]["workflow_call"]["inputs"]  # the owner's callers pass neither, so both stay on
         self.assertEqual((inputs["start_images"]["default"], inputs["require_rules"]["default"]), (True, True))
 
+    def test_scan_images_workflow_contract(self):
+        """No secret and read-only; Caddy is built as CI builds it; the scripts get the instance's accepted findings and the caller's gate."""
+        scan = workflow("platform-scan-images.yml")
+        self.assertEqual(scan["permissions"], {"contents": "read"})
+        self.assertFalse(reads_a_secret("platform-scan-images.yml"))
+        gate = dict(scan[True]["workflow_call"]["inputs"]["gate"])
+        self.assertIsInstance(gate.pop("description"), str)
+        self.assertEqual(gate, {"type": "boolean", "default": True})
+        (job,) = scan["jobs"].values()
+        self.assertFalse({"environment", "permissions", "continue-on-error"} & set(job))
+        build, run, report = job["steps"][-3:]
+        (ci_build,) = [s for s in workflow("ci.yml")["jobs"]["caddy-image"]["steps"] if "docker build" in s.get("run", "")]
+        self.assertEqual((build["name"], build["run"]), (ci_build["name"], ci_build["run"]))
+        self.assertEqual(run["run"].splitlines(), [
+            ". scripts/instance.sh", 'python3 scripts/image_scan.py targets > "$RUNNER_TEMP/targets"',
+            'IMAGE_SCAN_ACCEPTED="$EDGE_SCAN_ACCEPTED" scripts/image-scan.sh "$RUNNER_TEMP/image-scan" "caddy=$RUNNER_TEMP/edge-caddy.tar" '
+            '< "$RUNNER_TEMP/targets"'])
+        self.assertEqual(report["env"], {"GATE": "${{ inputs.gate }}"})
+        self.assertEqual(report["run"], 'python3 scripts/image_scan.py report "$RUNNER_TEMP/image-scan/reports" --gate "$GATE" >> "$GITHUB_STEP_SUMMARY"')
+        for step in (build, run, report):  # none is skipped or forgiven
+            self.assertFalse({"if", "continue-on-error"} & set(step))
+        text = (WF / "platform-scan-images.yml").read_text()
+        for banned in ("docker.sock", "--privileged", "upload-artifact"):
+            self.assertNotIn(banned, text)
+        self.assertEqual(text.count("${{ inputs."), 2)  # the instance path and the gate, each through the environment
+
 
 class AllowedRefs(unittest.TestCase):
     """Review focus: a run from a ref the caller's allowed_refs does not list stops before any secret is read."""
@@ -299,7 +326,8 @@ class AllowedRefs(unittest.TestCase):
 
     def test_every_workflow_that_reads_a_secret_takes_the_list_and_main_is_its_default(self):
         self.assertEqual(sorted(GUARDED), [name for name in CALLED if reads_a_secret(name)])
-        self.assertEqual(sorted(set(CALLED) - set(GUARDED)), ["platform-check-instance.yml"])  # it runs on pull-request refs
+        # one runs on pull-request refs; the other holds nothing a ref could misuse
+        self.assertEqual(sorted(set(CALLED) - set(GUARDED)), ["platform-check-instance.yml", "platform-scan-images.yml"])
         for name in CALLED:
             inputs = workflow(name)[True]["workflow_call"]["inputs"]
             with self.subTest(called=name):

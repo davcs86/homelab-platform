@@ -19,5 +19,6 @@ EDGE_POLICY_FILE="$PLATFORM_INSTANCE_DIR/policy/policy.hujson"
 EDGE_CORE_VERSIONS="$_edge_root/versions.yml"
 EDGE_TENANT_VERSIONS="$EDGE_VARS_DIR/tenant-versions.yml"
 EDGE_TENANT_VERSIONS_DOC="$PLATFORM_INSTANCE_DIR/docs/tenant-versions.md"
+EDGE_SCAN_ACCEPTED="$PLATFORM_INSTANCE_DIR/.trivyignore.yaml"
 export PLATFORM_INSTANCE_DIR ANSIBLE_INVENTORY
 unset _edge_root _edge_want _edge_dir

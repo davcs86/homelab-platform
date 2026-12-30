@@ -127,7 +127,7 @@ a tenant that fails to start leaves the core and the other tenants running.
 | `instance/tenants/registry.yml` | the tenant registry and core links (shape: `schemas/tenant-registry.schema.json`) |
 | `versions.yml` | core pins (rationale in `docs/versions.md`); the home side's are in homelab-proxmox's `pins.yml` |
 | `instance/secrets/` | SOPS files only (`instance/secrets/README.md`) |
-| `.github/workflows/` | `ci`; the reusable `platform-deploy`, `platform-verify`, `platform-backup-drill`, `platform-init-secrets`, `platform-node-admin`, `platform-bump-tenants`, `platform-bump-platform`, `platform-check-instance`, which hold every step; `release`. The home side's are in homelab-proxmox. A config repository's callers hold only triggers and calls: one each, and in `deploy` a second that runs verify after a `tailnet` deploy (`docs/decisions.md`). |
+| `.github/workflows/` | `ci`; the reusable `platform-deploy`, `platform-verify`, `platform-backup-drill`, `platform-init-secrets`, `platform-node-admin`, `platform-bump-tenants`, `platform-bump-platform`, `platform-check-instance`, `platform-scan-images`, which hold every step; `release`. The home side's are in homelab-proxmox. A config repository's callers hold only triggers and calls: one each, and in `deploy` a second that runs verify after a `tailnet` deploy (`docs/decisions.md`). |
 
 ## Rebuild from scratch
 
@@ -201,6 +201,7 @@ Paths under `instance/` are in your own instance's repository, not here.
 | SSO (Authelia, lldap): people, groups, linking app accounts, edge operations (all apps on SSO except xstockstrat prod, deferred) | `instance/docs/runbooks/sso.md` |
 | Deploy a Compose app to the homelab | homelab-proxmox: [`deploy-compose-app.md`](../../../homelab-proxmox/blob/main/docs/runbooks/deploy-compose-app.md) |
 | A workflow fails to push to `main` (GH013); the commit-back token | [`docs/runbooks/github-push-token.md`](docs/runbooks/github-push-token.md) |
+| The daily image scan: a finding, the accepted-findings file, the gate | [`docs/runbooks/image-scan.md`](docs/runbooks/image-scan.md) |
 | Grants and tags (test with `scripts/check-instance.sh instance`) | `instance/policy/policy.hujson` |
 | Public routes and limits (test with `scripts/caddy-routing-test.sh` on the example; `scripts/check-instance.sh instance` validates the owner's) | [`roles/stack/templates/Caddyfile.j2`](roles/stack/templates/Caddyfile.j2); a tenant's: its `instance/tenants/<name>/manifest.yml` and `instance/tenants/registry.yml` |
 | What each secret file holds | `instance/secrets/README.md` |

@@ -1,0 +1,64 @@
+---
+name: platform-scan-images
+
+# Called by an instance's scan-images workflow: every image the edge pins, the platform's and the instance's tenants', pulled
+# by digest and scanned with the pinned Trivy. It reads no secret and writes nothing but the run's summary.
+on:
+  workflow_call:
+    inputs:
+      instance_path:
+        description: The instance directory inside the caller's repository
+        type: string
+        default: .
+      gate:
+        description: Fail on a critical or high finding the instance does not accept; an image that could not be scanned fails either way
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  scan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: platform
+    env:
+      PLATFORM_INSTANCE_DIR: ../${{ inputs.instance_path }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository || github.repository }}
+          ref: ${{ job.workflow_sha || 'unresolved-platform-commit' }}
+          path: platform
+          persist-credentials: false
+      - uses: ./platform/.github/actions/instance
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.13"
+      # The same step as ci.yml's caddy-image job (scripts/callers-test.py): the image scanned is the image tested.
+      - name: Build Caddy with pinned plugins
+        run: |
+          args=()
+          for k in caddy_builder_image caddy_runtime_image caddy_version caddy_go_toolchain caddy_dns_desec_version caddy_ratelimit_commit; do
+            v="$(scripts/pin.sh "$k")"
+            args+=(--build-arg "${k^^}=$v")
+          done
+          commit="$(scripts/pin.sh caddy_ratelimit_commit)"
+          role="edge-caddy:$(scripts/pin.sh caddy_version)-${commit:0:12}"
+          docker build "${args[@]}" -t edge-caddy:ci -t "$role" roles/stack/files/caddy
+          docker save -o "$RUNNER_TEMP/edge-caddy.tar" edge-caddy:ci "$role"
+      - name: Scan Caddy as built and every pinned image (offline, no Docker socket)
+        run: |
+          . scripts/instance.sh
+          python3 scripts/image_scan.py targets > "$RUNNER_TEMP/targets"
+          IMAGE_SCAN_ACCEPTED="$EDGE_SCAN_ACCEPTED" scripts/image-scan.sh "$RUNNER_TEMP/image-scan" "caddy=$RUNNER_TEMP/edge-caddy.tar" < "$RUNNER_TEMP/targets"
+      - name: Summary; fails on an image that was not scanned and, when gated, on a finding
+        env:
+          GATE: ${{ inputs.gate }}
+        run: python3 scripts/image_scan.py report "$RUNNER_TEMP/image-scan/reports" --gate "$GATE" >> "$GITHUB_STEP_SUMMARY"
