@@ -1,10 +1,50 @@
-# homelab edge (DigitalOcean control node)
+# homelab-platform
 
-Self-hosted [headscale](https://github.com/juanfont/headscale) control plane, embedded DERP/STUN relay, and the only
-public entry point into a homelab behind CGNAT. Everything is Ansible, run from GitHub Actions; secrets are SOPS.
+One small public server, with three open ports, stands in front of a home network that has no public address. It runs six
+applications behind a single sign-on, and the private network that joins the machines at home: databases, application servers,
+local AI models, and an AI agent kept apart from the rest. All of it is code. The server can be
+[rebuilt from an empty cloud account](#rebuild-from-scratch), and each backup of its state is restored before it counts as one.
 
-**[How this is built](docs/how-this-is-built.md)**: one engineer runs this with AI agents. This repository is the standard
-environment every app runs in, and the tenant kit is the harness: the guides and checks agents work within.
+## What it has to solve
+
+| The problem | The answer |
+|---|---|
+| Home can't be reached from the internet, and must not be | Machines at home dial out to a WireGuard network whose control plane and relay run here. Inside it nothing may connect until [a rule allows it](examples/instance/policy/policy.hujson), and the rules have tests |
+| Six apps share one small server, and none may harm another | An app describes itself in [a manifest](schemas/tenant-manifest.schema.json), and the platform derives its routes, network, sign-in, backups and monitoring. It gets no Linux capabilities and a read-only disk, and if it fails to start, the others keep running |
+| People sign in, and so do AI assistants | One identity provider serves both: single sign-on for the dashboards, OAuth for the assistants that call an app's tools |
+| The code is public, and the owner's network isn't | Public repositories hold the code and [an example with invented values](examples/instance/README.md), which the tests run on. A private one holds the real values and the encrypted secrets, and pins the exact commit or image of everything it runs |
+| A deploy has to be what was reviewed, and has to have worked | Merging deploys nothing. A deploy asks for the server's name, and a change to the virtual machines asks for the hash of the plan that was reviewed. [Checks](.github/workflows/platform-verify.yml) then run from the internet and from a throwaway device on the private network |
+| Either side can be lost | The server's state goes home encrypted twice a day, and each copy is [restored into a scratch container](roles/backup/templates/edge-backup-verify.sh.j2) before the run reports success. The databases at home archive to the server, for recovery to a point in time |
+| A dozen repositories depend on each other's versions | Every image is pinned by digest and every tool by version or checksum, [with the reason beside it](docs/versions.md). A release asks the next repository for the pull request that moves its pin |
+| It has to grow without being redesigned | An app is a manifest, and a Proxmox host, in this house or another, is a site file. [How far it scales](#how-far-it-scales) says where that holds and where it doesn't |
+| One machine at home runs an AI agent that people talk to | It reaches the internet and the private network, and nothing else at home. [Three separate layers](../../../homelab-proxmox/blob/main/docs/runbooks/llm-and-agent.md#a-contained-guest) hold that, and every run checks each one |
+
+Behind those answers are some 40 [design decisions](docs/decisions.md#design-decisions), each recorded with its reason, more
+than 80 [known traps](docs/decisions.md#known-traps), and more than 1,400 tests for the two sides, the server and the home. The
+kit the apps are built with has its own, and can generate and test all 416 combinations of its options.
+
+## How it is built
+
+One engineer designs and runs all of this, and AI agents write most of the code. What surrounds the agents is engineered as
+carefully as the system itself:
+
+- **Context engineering: what an agent knows before it starts.** An agent remembers nothing from its last session.
+  [`CLAUDE.md`](CLAUDE.md) gives it the rules, and a table that leads from a task to the few documents it needs. The
+  [decisions](docs/decisions.md) say why things are the way they are, so a settled question isn't reopened, and a
+  [constitution](docs/context-constitution.md) holds the patterns the code follows without stating them.
+- **Harness engineering: what holds whatever the agent does.** This repository is the standard environment every app runs in.
+  [`homelab-tenant-kit`](../../../homelab-tenant-kit) gives each app's repository the same guides, and the same checks that fail when
+  a guide wasn't followed. A mistake that gets through becomes a new check or a written trap.
+- **What stays with the owner:** how the system is divided, what an agent may do alone, and what has to be true before a
+  change reaches production.
+
+**[How this is built](docs/how-this-is-built.md)** tells the whole story: what the harness bought, what it cost, and two times
+it went wrong.
+
+## The repositories
+
+This one is the edge: a self-hosted [headscale](https://github.com/juanfont/headscale) control plane with its DERP/STUN relay,
+and the only public entry point into a homelab behind CGNAT. Everything is Ansible, run from GitHub Actions; secrets are SOPS.
 
 | Repository | What it is |
 |---|---|
@@ -12,94 +52,102 @@ environment every app runs in, and the tenant kit is the harness: the guides and
 | [`homelab-proxmox`](../../../homelab-proxmox) | The home side: Proxmox nodes, the DB host, app VMs |
 | [`homelab-platform-config`](../../../homelab-platform-config) | The template to start your own instance from |
 | [`homelab-tenant-kit`](../../../homelab-tenant-kit) | The harness the tenants are built with: guides and checks for agents, shared libraries, a generator |
+| [`homelab-tenant-template`](../../../homelab-tenant-template) | The template to start a new tenant from; it moves to each kit release by itself |
+| [`homelab-guest-hermes`](../../../homelab-guest-hermes) | The code of one home machine, which runs an AI agent; it can't deploy anything itself |
+
+## How it fits together
+
+Every request enters through one server, and the name it asks for decides what it can reach:
 
 ```mermaid
 flowchart LR
-  subgraph internet["internet"]
-    joining["devices joining<br/>the tailnet"]
-    clients["browsers, Claude.ai,<br/>MCP clients"]
-  end
+  joining["a device joining<br/>the private network"]
+  members["laptops, phones and<br/>home machines, joined"]
+  people["browsers and<br/>AI assistants"]
 
-  subgraph callers["tailnet sources"]
-    members["member devices<br/>laptop, phone"]
-    pushers["home machines<br/>db, pve: heartbeats<br/>staging: webhooks only<br/>agents push Beszel metrics"]
-  end
-
-  subgraph edge["edge-01 (tag:edge) — public: 80, 443, 3478/udp"]
-    subgraph caddy["Caddy: the only reverse proxy, DNS-01 certificates"]
-      hs["hs.‹domain›"]
-      pub["*.public.‹domain›<br/>internet services"]
-      priv["*.private.‹domain›<br/>tailnet-only services"]
+  subgraph edge["the public server: only 80, 443 and 3478/udp are open"]
+    subgraph caddy["Caddy: the only reverse proxy"]
+      hs["hs"]
+      priv["*.private<br/>tailnet only"]
+      pub["*.public"]
     end
-    headscale["headscale<br/>+ DERP / STUN"]
-    gatus["Gatus"]
-    beszel["Beszel hub<br/>(PocketBase)"]
-    ntfy["ntfy"]
-    subgraph tenants["tenants: one Compose project each, from tenants/‹name›/manifest.yml"]
-      wmcp["webhooks-mcp<br/>MCP :9100, ingest :9101"]
-      commsgun["commsgun<br/>API :9200, dashboard :9202"]
-      happybaby["happybabytracker<br/>UI :9212, API (unpublished)"]
-      more["trackstand, printqueue, …"]
-    end
-    authelia["Authelia (SSO portal)<br/>:9091"]
-    lldap["lldap: people, passwords<br/>UI :17170, LDAP (unpublished)"]
-    repo["pgBackRest repo :8432"]
-    backupjob["twice-daily age backup"]
+    headscale["headscale<br/>control plane, relay"]
+    watch["Gatus, Beszel, ntfy<br/>health, load, alerts"]
+    apps["six apps, a manifest each<br/>commsgun, glpbuddy,<br/>happybabytracker,<br/>printqueue, trackstand,<br/>webhooks-mcp"]
+    authelia["Authelia<br/>sign-in, OAuth"]
+    lldap["lldap<br/>people, passwords"]
   end
+  home["xstockstrat, at home<br/>production, staging"]
 
-  subgraph home["home machines: *.ts.‹domain› (WireGuard, default-deny grants)"]
-    app["xstockstrat :3000 / :9000<br/>tag:xstockstrat"]
-    staging["xstockstrat-staging :3000 / :9000<br/>tag:xstockstrat-staging"]
-    db["db :5432 / :6432 PgBouncer<br/>tag:db"]
-    backuphost["backup<br/>tag:backup"]
-    pve["pve<br/>tag:pve"]
-    llm["llm<br/>Beszel agent, pulled"]
-  end
-
-  joining -- "https" --> hs
-  joining -. "STUN 3478/udp" .-> headscale
-  hs --> headscale
-
-  clients -- "xstockstrat.public<br/>xstockstrat-staging.public<br/>webhooks-mcp.public<br/>auth.public<br/>commsgun.public<br/>happybaby.public<br/>monitor.public" --> pub
-  pub -- "/mcp, OAuth" --> wmcp
-  pub --> app
-  pub --> staging
-  pub -- "auth" --> authelia
-  pub --> happybaby
-  pub -- "dashboard" --> commsgun
-  pub -- "SSO login" --> beszel
-  authelia -- "LDAP" --> lldap
-
-  members -- "status, ntfy,<br/>comms, webhooks, lldap" --> priv
-  pushers -- "status.private<br/>webhooks.private<br/>monitor.private" --> priv
-  priv -- "ingest" --> wmcp
-  priv --> gatus
-  priv -- "agents (push)" --> beszel
-  priv --> ntfy
-  priv -- "comms (enqueue)" --> commsgun
-  priv --> lldap
-  gatus -- "alerts" --> ntfy
-
-  app --> db
-  staging --> db
-  repo <-- "pgBackRest TLS" --> db
-  backupjob -- "rsync / rrsync" --> backuphost
-  gatus -. "probe :8006" .-> pve
-  beszel -. "pull :45876" .-> llm
+  joining --> hs --> headscale
+  members --> priv
+  people --> pub
+  priv --> watch
+  priv --> apps
+  pub --> apps
+  pub --> authelia
+  pub --> home
+  apps --> authelia
+  authelia --> lldap
 ```
+
+The server and the machines at home reach each other over the private network, only where the policy grants it:
+
+```mermaid
+flowchart LR
+  subgraph edge["the public server"]
+    repo["pgBackRest repository<br/>:8432"]
+    caddy["Caddy"]
+    job["encrypted backup<br/>twice a day"]
+    pq["printqueue"]
+  end
+  subgraph home["Proxmox at home: every tailnet connection needs a grant"]
+    db["database server<br/>PostgreSQL, TimescaleDB"]
+    app["xstockstrat<br/>production, staging"]
+    backup["backup server"]
+    print["print server"]
+    ai["AI agent, its memory,<br/>local models<br/>contained: the internet<br/>and the tailnet only"]
+  end
+
+  repo <-- "WAL, base backups" --> db
+  caddy --> app
+  app --> db
+  job --> backup
+  pq --> print
+  print ~~~ ai
+```
+
+Left out of the drawings: two of the apps also check passwords against lldap, Authelia sends its email through commsgun, Beszel's
+dashboard is a `*.public` name and lldap's admin page a `*.private` one, and the machines at home report their health to Gatus and
+their load to Beszel.
+
 
 Public exposure is exactly **80/tcp, 443/tcp, 3478/udp** (DO Cloud Firewall). SSH is reachable only over the tailnet
 (`tag:deploy` runners and admin devices). The apps are `xstockstrat.public.<domain>` and `xstockstrat-staging.public.<domain>` on 443: the whole UI plus the MCP and OAuth routes,
 behind per-IP rate limits, one view for every client (no tailnet bypass); other `/agent` paths, the unauthenticated tool catalog among
 them, are 404. Their former names `xstockstrat.<domain>` and `xstockstrat-staging.<domain>` are not served. Every 443 hostname is an entry in `edge_sites` or a tenant's route.
 Each zone holds one kind of name: `*.ts.<domain>` is machines only (named by headscale; Caddy serves nothing there), `<service>.private.<domain>` is a tailnet-only service
-(status, ntfy, commsgun's enqueue API `comms`, the webhooks ingest, lldap's admin UI, the Beszel agents' `monitor`) and `<service>.public.<domain>` an internet service (the apps, webhooks-mcp, the SSO portal `auth`, the commsgun dashboard, happybabytracker, the Beszel hub `monitor`), both served by the edge's Caddy wherever the service runs. A new portal under either zone needs no DNS or token registration; see [`docs/runbooks/onboard-service.md`](docs/runbooks/onboard-service.md) § 4.
+(status, ntfy, commsgun's enqueue API `comms`, the webhooks ingest, printqueue, lldap's admin UI, the Beszel agents' `monitor`) and `<service>.public.<domain>` an internet service (the apps, webhooks-mcp, the SSO portal `auth`, the commsgun dashboard, happybabytracker, trackstand, glpbuddy and its MCP server, the Beszel hub `monitor`), both served by the edge's Caddy wherever the service runs. A new portal under either zone needs no DNS or token registration; see [`docs/runbooks/onboard-service.md`](docs/runbooks/onboard-service.md) § 4.
 
 The edge runs a **core** Compose project (headscale, Caddy, Gatus, ntfy, lldap, Authelia, Beszel; `/opt/edge/compose.yml`) and
 one project per **tenant**, a service that runs on the edge (webhooks-mcp, commsgun, happybabytracker, trackstand and others; under
 `/opt/edge/tenants/<name>/`). A tenant is a manifest plus an `edge_tenants` registry entry, which `scripts/tenant_model.py`
 validates and turns into its project and its share of the core's Caddy, Gatus, Authelia, DNS and backup configuration;
 a tenant that fails to start leaves the core and the other tenants running.
+
+## How far it scales
+
+The private network is a mesh with one control plane. headscale decides who may join and who may reach whom; the machines then
+talk to each other directly, or through the server's relay where their networks don't allow it. Growing means adding to the mesh:
+
+| To add | What it takes | Where it stands |
+|---|---|---|
+| An app | A manifest and a registry entry, which give it a hostname, sign-in, health checks and backups | Six run today, all on the one server |
+| A machine at home | An entry in its site's file and one in the inventory: Terraform creates it, Ansible configures it | In use |
+| Another Proxmox host or cluster, in this house or another | [A site file](../../../homelab-proxmox/blob/main/docs/runbooks/proxmox-nodes.md#a-new-node), with tags, keys, secrets and Terraform state of its own, so a site's automation reaches only that site | One site in use. The cluster path is tested in CI and has not run on hardware |
+
+**Planned, not built: more than one public server.** Today there is one. It is the control plane, the only relay and the only way in
+from the internet, so its size bounds the public traffic, and losing it means [rebuilding it](#rebuild-from-scratch), not failing over.
 
 ## Repository map
 
@@ -116,7 +164,7 @@ a tenant that fails to start leaves the core and the other tenants running.
 | `playbooks/diag-boot.yml` | read-only boot and container diagnosis after a reboot (node-admin → `diagnose-boot`) |
 | `roles/beszel_agent/` | the Beszel agent on a machine: pinned binary, systemd unit, push or pull (`docs/runbooks/monitoring.md`) |
 | `roles/usage_report/` | the weekly usage email, where the instance sets `usage_report` (`docs/runbooks/monitoring.md` § Usage report) |
-| `scripts/` | `check-instance.sh` (validates an instance, the owner's in its own repository's CI, without comparing its values with a literal); offline tests, run on `examples/instance` (`PLATFORM_INSTANCE_DIR=examples/instance`; `policy-test.sh`, `caddy-routing-test.sh`, `authelia-config-test.py`, `sso-sync-test.py`, `sso-stack-test.py`, `tenant-manifest-test.py`, `tenant-stack-test.py`, `check-mode-test.py`, `plan-report-test.py`), `tenant_model.py` (the tenant model), `plan-report.py` (a plan's changed tasks, against `plan-allow.txt`), `stun-probe.py`, `tls-check.py`, `runner-tailnet.sh`, `init_secrets.py`, `sso_sync.py` (lldap ensure and `sub` reconcile, run by the deploy) |
+| `scripts/` | `check-instance.sh` (validates an instance, the owner's in its own repository's CI, without comparing its values with a literal); offline tests, run on `examples/instance` (`PLATFORM_INSTANCE_DIR=examples/instance`; `policy-test.sh`, `caddy-routing-test.sh`, `authelia-config-test.py`, `sso-sync-test.py`, `sso-stack-test.py`, `tenant-manifest-test.py`, `tenant-stack-test.py`, `check-mode-test.py`, `plan-report-test.py`), `tenant_model.py` (the tenant model), `plan-report.py` (a plan's changed tasks, against `plan-allow.txt`), `image_scan.py` (which images the daily scan reads), `stun-probe.py`, `tls-check.py`, `runner-tailnet.sh`, `init_secrets.py`, `sso_sync.py` (lldap ensure and `sub` reconcile, run by the deploy) |
 | `instance/tenants/<name>/manifest.yml` | what each tenant is and needs (shape: `schemas/tenant-manifest.schema.json`) |
 | `roles/tenant/`, `filter_plugins/tenant.py` | each tenant's Compose project; the filters through which Ansible reads the model |
 | `instance/policy/policy.hujson` | headscale grants + `tests` (tests run in CI only; see `docs/decisions.md`) |
@@ -131,17 +179,21 @@ a tenant that fails to start leaves the core and the other tenants running.
 
 ## Rebuild from scratch
 
-Everything below except steps 1, 4 and the device logins is a button in GitHub Actions; every workflow touching
-the VPS waits for approval on the `production` environment, and runs only from `main` unless its caller's `allowed_refs` lists
+Everything below except steps 1, 4 and the device logins is a button in GitHub Actions. Every workflow touching
+the VPS runs in the `production` environment, and only from `main` unless its caller's `allowed_refs` lists
 other refs (`docs/decisions.md`). **deploy** also asks for `confirm`: type the edge host's name as
-`instance/inventory/hosts.yml` spells it; anything else stops the run before the approval is asked or a secret is read.
+`instance/inventory/hosts.yml` spells it; anything else stops the run before a secret is read.
+
+Your instance is a private repository, and there GitHub [doesn't enforce a required reviewer](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments)
+on the Free, Pro and Team plans, nor a ruleset on Free. The typed name and the check of the branch hold on every plan.
 
 1. **Keys** (once): five ed25519 keys — `sops_admin`, `backup`, `sops_deploy`, `id_ed25519_admin`, `id_ed25519_deploy`.
    Public halves go into `instance/.sops.yaml` (`sops_admin`, `sops_deploy`), `instance/inventory/group_vars/all/main.yml`
    (`admin_ssh_public_keys`, `deploy_ssh_public_key`, `backup_age_recipients`). Private halves: see `instance/secrets/README.md`.
-2. **GitHub → Settings → Environments → `production`**: required reviewer (you); secrets
+2. **GitHub → Settings → Environments → `production`**: required reviewer (you), where your plan enforces it; secrets
    `DIGITALOCEAN_TOKEN` (custom scopes: droplet, firewall, reserved_ip, ssh_key, tag; read regions/sizes/images),
-   `DEPLOY_SSH_KEY`, `SOPS_AGE_SSH_PRIVATE_KEY`.
+   `DEPLOY_SSH_KEY`, `SOPS_AGE_SSH_PRIVATE_KEY`, and `PUSH_TOKEN`, with which **deploy**, **init-secrets** and **node-admin**
+   commit to `main` (they stop at the start without it: [`docs/runbooks/github-push-token.md`](docs/runbooks/github-push-token.md)).
    **Settings → Secrets and variables → Actions → Repository secrets**: `DIGITALOCEAN_READ_TOKEN`, a second DO token
    with the single custom scope `firewall:read`. The daily **verify** schedule uses it without the `production` gate.
    **Settings → Actions → General → Workflow permissions → "Allow GitHub Actions to create and approve pull requests"**:
@@ -196,8 +248,7 @@ Paths under `instance/` are in your own instance's repository, not here.
 | Backup host, Proxmox, app VM, DB host | homelab-proxmox: [`home-side.md`](../../../homelab-proxmox/blob/main/docs/runbooks/home-side.md) |
 | Build or change the DB host (PostgreSQL, TimescaleDB, PgBouncer, pgBackRest) | homelab-proxmox: [`db-host.md`](../../../homelab-proxmox/blob/main/docs/runbooks/db-host.md) |
 | Add a workload (tag, grants, shared Postgres, staging route); add, retire or roll back an edge tenant | [`docs/runbooks/onboard-service.md`](docs/runbooks/onboard-service.md) |
-| Deploy, configure or operate commsgun (email/SMS hub) | `instance/docs/runbooks/commsgun.md` |
-| Deploy, configure or operate happybabytracker (family tracker): admin, parents, rotation, restore | `instance/docs/runbooks/happybabytracker.md` |
+| Deploy, configure or operate a tenant: its accounts, secret rotation, restore | `instance/docs/runbooks/<name>.md` |
 | SSO (Authelia, lldap): people, groups, linking app accounts, edge operations (all apps on SSO except xstockstrat prod, deferred) | `instance/docs/runbooks/sso.md` |
 | Deploy a Compose app to the homelab | homelab-proxmox: [`deploy-compose-app.md`](../../../homelab-proxmox/blob/main/docs/runbooks/deploy-compose-app.md) |
 | A workflow fails to push to `main` (GH013); the commit-back token | [`docs/runbooks/github-push-token.md`](docs/runbooks/github-push-token.md) |

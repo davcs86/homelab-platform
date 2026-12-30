@@ -15,14 +15,27 @@ parts:
   guides for agents and the same checks on what they produce.
 
 ```mermaid
-flowchart LR
-  kit["homelab-tenant-kit<br/>the rules: guides, checks,<br/>shared libraries"] -- "one version" --> apps["the apps<br/>API, UI, MCP"]
-  platform["homelab-platform<br/>the environment: one way<br/>to run every app"] -- "manifest schema" --> kit
-  apps -- "manifest, image digests" --> inst["private instance<br/>the owner's values,<br/>encrypted secrets"]
+flowchart TB
+  platform["homelab-platform<br/>the environment: one way<br/>to run every app"]
+  kit["homelab-tenant-kit<br/>the rules: guides, checks,<br/>shared libraries"]
+  template["homelab-tenant-template<br/>where a new app starts"]
+  apps["the apps<br/>API, UI, MCP"]
+  proxmox["homelab-proxmox<br/>the home side"]
+  hermes["homelab-guest-hermes<br/>the AI agent's machine"]
+  config["homelab-platform-config<br/>where someone else starts"]
+  inst["the private instance<br/>the owner's values, encrypted secrets"]
+  prod["the public server and the home server"]
+
+  platform -- "manifest schema" --> kit
+  kit -- "each release" --> template
+  kit -- "one version" --> apps
+  template -.-> apps
   platform -- "pinned commit" --> inst
-  proxmox["homelab-proxmox<br/>home side"] -- "pinned commit" --> inst
-  template["homelab-platform-config<br/>public template"] -. "how someone else starts" .-> inst
-  inst -- "deploy, by hand" --> prod["edge server and home server"]
+  apps -- "manifest, image digests" --> inst
+  proxmox -- "pinned commit" --> inst
+  hermes -- "pinned commit" --> inst
+  config -.-> inst
+  inst -- "deploy, by hand" --> prod
 ```
 
 ## The harness
@@ -42,6 +55,22 @@ routes, network, sign-in, backups and monitoring. A field the platform doesn't k
 and an image must be pinned by its digest. Every app [runs](../roles/tenant/templates/compose.yml.j2) with no Linux
 capabilities and can write only to the volumes it declared, and the manifest has no field to change that.
 
+### An agent starts from what the task needs
+
+An agent remembers nothing from its last session, so what it reads first decides much of what it writes. Choosing that is
+[context engineering](https://www.anthropic.com/engineering/effective-context-engineering-for-ai-agents), and here it is
+designed like any other interface:
+
+- **A short set of rules, then a map.** Each repository's rules file is brief, and its
+  [table](../CLAUDE.md#context-guide) leads from a task to the few documents for it. The agent reads that row, not everything.
+- **The reasons, not only the rules.** The [decisions](decisions.md) say what was chosen and why, so an agent doesn't undo a
+  choice whose reason it can't see.
+- **What nobody had written down.** A [constitution](context-constitution.md) holds the patterns that the code follows without
+  stating them, each with the files that prove it.
+
+A change that alters what a document says updates it in the same pull request. Otherwise the next agent works from something
+that is no longer true.
+
 ### The rules come in pairs
 
 A guide helps an agent get it right the first time. A check catches it when it doesn't. Each app gets both from the kit:
@@ -53,7 +82,8 @@ A guide helps an agent get it right the first time. A check catches it when it d
 | Shared files | A header in each file says the kit owns it | CI fails if one was edited, and an upgrade refuses to overwrite it |
 | Fit with the platform | A skill for editing the manifest | The app's own CI tests its manifest against the platform's schema |
 
-The kit also writes a new app's repository: its tests, its CI, its manifest and these rules. The article above expects service
+The kit also writes a new app's repository: its tests, its CI, its manifest and these rules. A
+[template repository](../../../../homelab-tenant-template) starts one, and moves to each kit release by itself. The article above expects service
 templates to grow into "harness templates", bundles of guides and checks for one kind of system. The kit is one, for small web
 services on this platform. Two simpler shapes were turned down: a full template that each app prunes, because a removed part
 can only come back by hand, and a set of templates, because they drift apart just as the apps had.
@@ -152,6 +182,10 @@ copies of the file, puts one back within two minutes, and raises an alert if it 
 purpose to see it work. The guard repairs the damage and doesn't prevent it, and the pull request says so. The wider limit was
 already there: that machine can reach the internet and the VPN, but
 [nothing else on the home network](../../../../homelab-proxmox/pull/25).
+
+The agent's code, the guard included, has since moved to [a repository of its own](../../../../homelab-guest-hermes). Splitting
+it off gave nobody a new way in: every deploy still starts from the private instance, and a test there fails if one of its
+workflows names a secret or an environment.
 
 ## Does it run?
 
