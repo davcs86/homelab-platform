@@ -68,6 +68,10 @@ def tenant_versions_doc(inst: Path | None = None) -> Path:
     return (inst or instance_dir()) / "docs" / "tenant-versions.md"
 
 
+def scan_accepted(inst: Path | None = None) -> Path:
+    return (inst or instance_dir()) / ".trivyignore.yaml"
+
+
 def extra_vars_file() -> Path | None:
     """EDGE_EXTRA_VARS, relative to the repo root: a vars file the platform's tests layer over the inventory's."""
     name = os.environ.get("EDGE_EXTRA_VARS")
