@@ -16,6 +16,7 @@ local AI models, and an AI agent kept apart from the rest. All of it is code. Th
 | A deploy has to be what was reviewed, and has to have worked | Merging deploys nothing. A deploy asks for the server's name, and a change to the virtual machines asks for the hash of the plan that was reviewed. [Checks](.github/workflows/platform-verify.yml) then run from the internet and from a throwaway device on the private network |
 | Either side can be lost | The server's state goes home encrypted twice a day, and each copy is [restored into a scratch container](roles/backup/templates/edge-backup-verify.sh.j2) before the run reports success. The databases at home archive to the server, for recovery to a point in time |
 | A dozen repositories depend on each other's versions | Every image is pinned by digest and every tool by version or checksum, [with the reason beside it](docs/versions.md). A release asks the next repository for the pull request that moves its pin |
+| It has to grow without being redesigned | An app is a manifest, and a Proxmox host, in this house or another, is a site file. [How far it scales](#how-far-it-scales) says where that holds and where it doesn't |
 | One machine at home runs an AI agent that people talk to | It reaches the internet and the private network, and nothing else at home. [Three separate layers](../../../homelab-proxmox/blob/main/docs/runbooks/llm-and-agent.md#a-contained-guest) hold that, and every run checks each one |
 
 Behind those answers are some 40 [design decisions](docs/decisions.md#design-decisions), each recorded with its reason, more
@@ -56,93 +57,97 @@ and the only public entry point into a homelab behind CGNAT. Everything is Ansib
 
 ## How it fits together
 
+Every request enters through one server, and the name it asks for decides what it can reach:
+
 ```mermaid
 flowchart LR
-  subgraph internet["internet"]
-    joining["devices joining<br/>the tailnet"]
-    clients["browsers, Claude.ai,<br/>MCP clients"]
-  end
+  joining["a device joining<br/>the private network"]
+  members["laptops, phones and<br/>home machines, joined"]
+  people["browsers and<br/>AI assistants"]
 
-  subgraph callers["tailnet sources"]
-    members["member devices<br/>laptop, phone"]
-    pushers["home machines<br/>db, pve: heartbeats<br/>staging: webhooks only<br/>agents push Beszel metrics"]
-  end
-
-  subgraph edge["edge-01 (tag:edge) — public: 80, 443, 3478/udp"]
-    subgraph caddy["Caddy: the only reverse proxy, DNS-01 certificates"]
-      hs["hs.‹domain›"]
-      pub["*.public.‹domain›<br/>internet services"]
-      priv["*.private.‹domain›<br/>tailnet-only services"]
+  subgraph edge["the public server: only 80, 443 and 3478/udp are open"]
+    subgraph caddy["Caddy: the only reverse proxy"]
+      hs["hs"]
+      priv["*.private<br/>tailnet only"]
+      pub["*.public"]
     end
-    headscale["headscale<br/>+ DERP / STUN"]
-    gatus["Gatus"]
-    beszel["Beszel hub<br/>(PocketBase)"]
-    ntfy["ntfy"]
-    subgraph tenants["tenants: one Compose project each, from tenants/‹name›/manifest.yml"]
-      wmcp["webhooks-mcp<br/>MCP :9100, ingest :9101"]
-      commsgun["commsgun<br/>API :9200, dashboard :9202"]
-      happybaby["happybabytracker<br/>UI :9212, API (unpublished)"]
-      more["trackstand, printqueue, …"]
-    end
-    authelia["Authelia (SSO portal)<br/>:9091"]
-    lldap["lldap: people, passwords<br/>UI :17170, LDAP (unpublished)"]
-    repo["pgBackRest repo :8432"]
-    backupjob["twice-daily age backup"]
+    headscale["headscale<br/>control plane, relay"]
+    watch["Gatus, Beszel, ntfy<br/>health, load, alerts"]
+    apps["six apps, a manifest each<br/>commsgun, glpbuddy,<br/>happybabytracker,<br/>printqueue, trackstand,<br/>webhooks-mcp"]
+    authelia["Authelia<br/>sign-in, OAuth"]
+    lldap["lldap<br/>people, passwords"]
   end
+  home["xstockstrat, at home<br/>production, staging"]
 
-  subgraph home["home machines: *.ts.‹domain› (WireGuard, default-deny grants)"]
-    app["xstockstrat :3000 / :9000<br/>tag:xstockstrat"]
-    staging["xstockstrat-staging :3000 / :9000<br/>tag:xstockstrat-staging"]
-    db["db :5432 / :6432 PgBouncer<br/>tag:db"]
-    backuphost["backup<br/>tag:backup"]
-    pve["pve<br/>tag:pve"]
-    llm["llm<br/>Beszel agent, pulled"]
-  end
-
-  joining -- "https" --> hs
-  joining -. "STUN 3478/udp" .-> headscale
-  hs --> headscale
-
-  clients -- "xstockstrat.public<br/>xstockstrat-staging.public<br/>webhooks-mcp.public<br/>auth.public<br/>commsgun.public<br/>happybaby.public<br/>monitor.public" --> pub
-  pub -- "/mcp, OAuth" --> wmcp
-  pub --> app
-  pub --> staging
-  pub -- "auth" --> authelia
-  pub --> happybaby
-  pub -- "dashboard" --> commsgun
-  pub -- "SSO login" --> beszel
-  authelia -- "LDAP" --> lldap
-
-  members -- "status, ntfy,<br/>comms, webhooks, lldap" --> priv
-  pushers -- "status.private<br/>webhooks.private<br/>monitor.private" --> priv
-  priv -- "ingest" --> wmcp
-  priv --> gatus
-  priv -- "agents (push)" --> beszel
-  priv --> ntfy
-  priv -- "comms (enqueue)" --> commsgun
-  priv --> lldap
-  gatus -- "alerts" --> ntfy
-
-  app --> db
-  staging --> db
-  repo <-- "pgBackRest TLS" --> db
-  backupjob -- "rsync / rrsync" --> backuphost
-  gatus -. "probe :8006" .-> pve
-  beszel -. "pull :45876" .-> llm
+  joining --> hs --> headscale
+  members --> priv
+  people --> pub
+  priv --> watch
+  priv --> apps
+  pub --> apps
+  pub --> authelia
+  pub --> home
+  apps --> authelia
+  authelia --> lldap
 ```
+
+The server and the machines at home reach each other over the private network, only where the policy grants it:
+
+```mermaid
+flowchart LR
+  subgraph edge["the public server"]
+    repo["pgBackRest repository<br/>:8432"]
+    caddy["Caddy"]
+    job["encrypted backup<br/>twice a day"]
+    pq["printqueue"]
+  end
+  subgraph home["Proxmox at home: every tailnet connection needs a grant"]
+    db["database server<br/>PostgreSQL, TimescaleDB"]
+    app["xstockstrat<br/>production, staging"]
+    backup["backup server"]
+    print["print server"]
+    ai["AI agent, its memory,<br/>local models<br/>contained: the internet<br/>and the tailnet only"]
+  end
+
+  repo <-- "WAL, base backups" --> db
+  caddy --> app
+  app --> db
+  job --> backup
+  pq --> print
+  print ~~~ ai
+```
+
+Left out of the drawings: two of the apps also check passwords against lldap, Authelia sends its email through commsgun, Beszel's
+dashboard is a `*.public` name and lldap's admin page a `*.private` one, and the machines at home report their health to Gatus and
+their load to Beszel.
+
 
 Public exposure is exactly **80/tcp, 443/tcp, 3478/udp** (DO Cloud Firewall). SSH is reachable only over the tailnet
 (`tag:deploy` runners and admin devices). The apps are `xstockstrat.public.<domain>` and `xstockstrat-staging.public.<domain>` on 443: the whole UI plus the MCP and OAuth routes,
 behind per-IP rate limits, one view for every client (no tailnet bypass); other `/agent` paths, the unauthenticated tool catalog among
 them, are 404. Their former names `xstockstrat.<domain>` and `xstockstrat-staging.<domain>` are not served. Every 443 hostname is an entry in `edge_sites` or a tenant's route.
 Each zone holds one kind of name: `*.ts.<domain>` is machines only (named by headscale; Caddy serves nothing there), `<service>.private.<domain>` is a tailnet-only service
-(status, ntfy, commsgun's enqueue API `comms`, the webhooks ingest, lldap's admin UI, the Beszel agents' `monitor`) and `<service>.public.<domain>` an internet service (the apps, webhooks-mcp, the SSO portal `auth`, the commsgun dashboard, happybabytracker, the Beszel hub `monitor`), both served by the edge's Caddy wherever the service runs. A new portal under either zone needs no DNS or token registration; see [`docs/runbooks/onboard-service.md`](docs/runbooks/onboard-service.md) § 4.
+(status, ntfy, commsgun's enqueue API `comms`, the webhooks ingest, printqueue, lldap's admin UI, the Beszel agents' `monitor`) and `<service>.public.<domain>` an internet service (the apps, webhooks-mcp, the SSO portal `auth`, the commsgun dashboard, happybabytracker, trackstand, glpbuddy and its MCP server, the Beszel hub `monitor`), both served by the edge's Caddy wherever the service runs. A new portal under either zone needs no DNS or token registration; see [`docs/runbooks/onboard-service.md`](docs/runbooks/onboard-service.md) § 4.
 
 The edge runs a **core** Compose project (headscale, Caddy, Gatus, ntfy, lldap, Authelia, Beszel; `/opt/edge/compose.yml`) and
 one project per **tenant**, a service that runs on the edge (webhooks-mcp, commsgun, happybabytracker, trackstand and others; under
 `/opt/edge/tenants/<name>/`). A tenant is a manifest plus an `edge_tenants` registry entry, which `scripts/tenant_model.py`
 validates and turns into its project and its share of the core's Caddy, Gatus, Authelia, DNS and backup configuration;
 a tenant that fails to start leaves the core and the other tenants running.
+
+## How far it scales
+
+The private network is a mesh with one control plane. headscale decides who may join and who may reach whom; the machines then
+talk to each other directly, or through the server's relay where their networks don't allow it. Growing means adding to the mesh:
+
+| To add | What it takes | Where it stands |
+|---|---|---|
+| An app | A manifest and a registry entry, which give it a hostname, sign-in, health checks and backups | Six run today, all on the one server |
+| A machine at home | An entry in its site's file and one in the inventory: Terraform creates it, Ansible configures it | In use |
+| Another Proxmox host or cluster, in this house or another | [A site file](../../../homelab-proxmox/blob/main/docs/runbooks/proxmox-nodes.md#a-new-node), with tags, keys, secrets and Terraform state of its own, so a site's automation reaches only that site | One site in use. The cluster path is tested in CI and has not run on hardware |
+
+**Planned, not built: more than one public server.** Today there is one. It is the control plane, the only relay and the only way in
+from the internet, so its size bounds the public traffic, and losing it means [rebuilding it](#rebuild-from-scratch), not failing over.
 
 ## Repository map
 

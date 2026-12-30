@@ -15,14 +15,27 @@ parts:
   guides for agents and the same checks on what they produce.
 
 ```mermaid
-flowchart LR
-  kit["homelab-tenant-kit<br/>the rules: guides, checks,<br/>shared libraries"] -- "one version" --> apps["the apps<br/>API, UI, MCP"]
-  platform["homelab-platform<br/>the environment: one way<br/>to run every app"] -- "manifest schema" --> kit
-  apps -- "manifest, image digests" --> inst["private instance<br/>the owner's values,<br/>encrypted secrets"]
+flowchart TB
+  platform["homelab-platform<br/>the environment: one way<br/>to run every app"]
+  kit["homelab-tenant-kit<br/>the rules: guides, checks,<br/>shared libraries"]
+  template["homelab-tenant-template<br/>where a new app starts"]
+  apps["the apps<br/>API, UI, MCP"]
+  proxmox["homelab-proxmox<br/>the home side"]
+  hermes["homelab-guest-hermes<br/>the AI agent's machine"]
+  config["homelab-platform-config<br/>where someone else starts"]
+  inst["the private instance<br/>the owner's values, encrypted secrets"]
+  prod["the public server and the home server"]
+
+  platform -- "manifest schema" --> kit
+  kit -- "each release" --> template
+  kit -- "one version" --> apps
+  template -.-> apps
   platform -- "pinned commit" --> inst
-  proxmox["homelab-proxmox<br/>home side"] -- "pinned commit" --> inst
-  template["homelab-platform-config<br/>public template"] -. "how someone else starts" .-> inst
-  inst -- "deploy, by hand" --> prod["edge server and home server"]
+  apps -- "manifest, image digests" --> inst
+  proxmox -- "pinned commit" --> inst
+  hermes -- "pinned commit" --> inst
+  config -.-> inst
+  inst -- "deploy, by hand" --> prod
 ```
 
 ## The harness
