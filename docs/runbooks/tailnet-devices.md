@@ -31,7 +31,7 @@ on the run's **Summary** page.
   `tailscale up --login-server https://hs.example.com --auth-key "$KEY" --hostname ci-$RUN_ID`.
   Ephemeral nodes are deleted on logout, or 5 minutes after going offline.
 - From an admin device (over the tailnet):
-  `ssh david_admin@edge 'sudo docker compose -f /opt/edge/compose.yml exec -T headscale headscale preauthkeys create --tags tag:ci --ephemeral --expiration 1h'`
+  `ssh <admin_user>@edge 'sudo docker compose -f /opt/edge/compose.yml exec -T headscale headscale preauthkeys create --tags tag:ci --ephemeral --expiration 1h'`
 
 `tag:ci` can reach only `tag:xstockstrat:22`, `tag:xstockstrat-staging:22` (app deploys; `deploy-compose-app.md`) and `tag:db:22` (the `db-host` workflow; `docs/runbooks/db-host.md`).
 
