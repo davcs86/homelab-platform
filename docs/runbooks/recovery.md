@@ -16,7 +16,7 @@ A tenant's runbook in the instance (`instance/docs/runbooks/<tenant>.md`, § Res
 compose file `C`, the services to stop `S` (UI first), the volume `VOL`, the database file `DB`, and the health URL `H`.
 Read them there, not from memory: a tenant's cutover changes its volume. Decrypt the archive with the **offline** key
 (`age -d -i backup edge-….tar.age | tar -x`): the database is `<tenant>/<DB>`. On a rebuilt edge, deploy first: it
-creates the volume (empty) and starts the tenant on it. Copy the database to `david_admin`'s home on the edge, set the
+creates the volume (empty) and starts the tenant on it. Copy the database to the admin user's home on the edge, set the
 values, then run there:
 
 ```sh
@@ -58,13 +58,13 @@ only copy of anything written since the archive.
 The `chown` is needed because the API runs as uid 10001 and cannot open a file that belongs to root. Retry the `curl` after a
 few seconds if the API is still starting. The restored copy is as old as the archive: anything written since is lost.
 
-Last, remove the decrypted database from the edge, where you ran the commands above in `david_admin`'s home, and from your
+Last, remove the decrypted database from the edge, where you ran the commands above in the admin user's home, and from your
 workstation (delete what `tar -x` extracted there, the tenant's directory included): it may hold personal data and credentials.
 
 ## Restore Authelia or lldap
 
 The same archive holds `authelia/db.sqlite3` and `lldap/users.db`. Decrypt it with the **offline** key, copy the one file
-you restore to `david_admin`'s home on the edge, set the three values from its row, and run the tenant steps' shape:
+you restore to the admin user's home on the edge, set the three values from its row, and run the tenant steps' shape:
 
 | Restore | `S` (services to stop) | `VOL` | `DB` |
 |---|---|---|---|
@@ -120,7 +120,7 @@ the failed run's log: every task marked `changed` before the failure names the f
 
 | Changed task before the failure | Apply after the successful re-run |
 |---|---|
-| Headscale policy | `ssh david_admin@edge 'sudo docker compose -f /opt/edge/compose.yml kill -s HUP headscale'` |
+| Headscale policy | `ssh <admin_user>@edge 'sudo docker compose -f /opt/edge/compose.yml kill -s HUP headscale'` |
 | Headscale config | `... restart headscale` |
 | Gatus config or secrets | the re-run restarts Gatus itself when the env file changes; otherwise `... restart gatus` |
 | Caddy secrets | nothing: Caddy reads `caddy.env` through `env_file`, so the re-run's "Start the stack" recreates it with the new values (EDGE-04) |
@@ -203,5 +203,5 @@ rm plan.json
 ## Break glass
 
 If headscale is down, SSH over the tailnet is too. Use the DigitalOcean web console (Droplet → Access → Recovery/Droplet
-Console), log in as `david_admin` with the console password (SSH stays key-only), and `sudo docker compose -f /opt/edge/compose.yml up -d`.
+Console), log in as the admin user (`admin_user`) with the console password (SSH stays key-only), and `sudo docker compose -f /opt/edge/compose.yml up -d`.
 Last resort: `deploy` → `bootstrap` only works on a fresh droplet (root login is disabled afterwards).
