@@ -234,9 +234,12 @@ class Service(unittest.TestCase):
     def test_compose_service_shape(self):
         env = jinja2.Environment(undefined=jinja2.ChainableUndefined, trim_blocks=True)
         compose = yaml.safe_load(env.from_string((TEMPLATES / "compose.yml.j2").read_text()).render(
-            edge_tenant_model={"links": []}, beszel_port=V["beszel_port"], beszel_hub_image="hub@sha256:x"))
+            edge_tenant_model={"links": []}, beszel_port=V["beszel_port"], beszel_hub_image="hub@sha256:x",
+            authelia_public_hostname=V["authelia_public_hostname"]))
         svc = compose["services"]["beszel"]
         self.assertEqual(svc["network_mode"], "host")
+        # The OIDC token and userinfo calls must not depend on the edge's own reserved IP.
+        self.assertEqual(svc["extra_hosts"], [f"{V['authelia_public_hostname']}:127.0.0.1"])
         self.assertEqual(svc["command"], ["serve", "--http", f"127.0.0.1:{V['beszel_port']}"])
         self.assertEqual(svc["healthcheck"]["test"], ["CMD", "/beszel", "health", "--url", f"http://127.0.0.1:{V['beszel_port']}"])
         self.assertEqual((svc["user"], svc["read_only"], svc["env_file"]), ("10001:10001", True, ["./beszel/beszel.env"]))

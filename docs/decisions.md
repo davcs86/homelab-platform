@@ -749,6 +749,8 @@ Durable reasoning that the code cannot show. One entry per item; add one when a 
   arrive and be answered, and the answer not come back from DigitalOcean's network. It began twice with a cloud-firewall
   update, and a reboot cleared it once; why is unknown. The internet is not affected. All 16 public probes were red on
   2026-12-26, so Gatus gets those names from `extra_hosts`; Docker then drops the host's `/etc/hosts` from the container.
+  Beszel's login failed the same way from 2026-12-29 (`Failed to fetch OAuth2 token`, after 30 s: its token request to Authelia's
+  public name timed out), so the hub gets that name from `extra_hosts` too.
 - **Gatus follows redirects unless `ignore-redirect: true`.** A UI probe behind an auth redirect reported the login page's 200;
   every tailnet probe sets it; the xstockstrat UI probes hit `/trader/api/health` and also check `[BODY].status == ok`.
 - **The UI health path is the one UI route public on prod.** Gatus probes `xstockstrat[-staging].<domain>/trader/api/health` through Caddy so a
