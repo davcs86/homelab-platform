@@ -154,6 +154,9 @@ services:
     image: {{ beszel_hub_image }}
     # Host networking: SSH to the pull systems' agents on the tailnet (SSH mode breaks behind a dropped FORWARD chain).
     network_mode: host
+    # The hub calls Authelia's token and userinfo endpoints; the reserved IP may not answer the edge itself.
+    # Docker then does not copy the host's /etc/hosts: systems must be listed by IP (beszel_pull_addresses).
+    extra_hosts: ["{{ authelia_public_hostname }}:127.0.0.1"]
     command: ["serve", "--http", "127.0.0.1:{{ beszel_port }}"]
     user: "10001:10001"
     read_only: true
